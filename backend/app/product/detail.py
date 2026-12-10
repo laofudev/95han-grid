@@ -306,6 +306,8 @@ def run_detail(
         sd = window.get("sell_delta") or cand.delta
         config_sheet = build_config_sheet(
             cand,
+            etf_name=name,
+            etf_code=thscode,
             anchor_date=window["test_start"],
             window_end=window["test_end"],
             current_price=cur_px,

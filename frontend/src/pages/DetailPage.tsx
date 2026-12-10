@@ -199,7 +199,21 @@ export function DetailPage() {
   const extreme = data?.extreme
   const anchorCmp = data?.anchor_comparison || data?.window_meta?.anchor_comparison
 
-  const sheetText: string = cs?.copy_text ? String(cs.copy_text).replaceAll('ETF网格研究看板', 'ETF网格罗盘').replaceAll('95后小韩', 'ETF网格罗盘').replaceAll('格研', 'ETF网格罗盘') : ''
+  const sheetText: string = (() => {
+    if (!cs?.copy_text) return ''
+    let text = String(cs.copy_text)
+      .replaceAll('ETF网格研究看板', 'ETF网格罗盘')
+      .replaceAll('95后小韩', 'ETF网格罗盘')
+      .replaceAll('格研', 'ETF网格罗盘')
+    const name = String(data?.name || '').trim()
+    const code = String(data?.thscode || '').trim()
+    const ident = name && code && name !== code ? `标的：${name}（${code}）` : name ? `标的：${name}` : code ? `标的：${code}` : ''
+    if (ident && !text.includes(ident) && !(code && text.includes(code))) {
+      const nl = text.indexOf('\n')
+      text = nl >= 0 ? text.slice(0, nl + 1) + ident + '\n' + text.slice(nl + 1) : text + '\n' + ident
+    }
+    return text
+  })()
 
   const copySheet = async () => {
     if (!sheetText) return

@@ -22,6 +22,8 @@ def build_config_sheet(
     asymmetric: bool = False,
     budget: float = 100_000,
     trend_label: str | None = None,
+    etf_name: Optional[str] = None,
+    etf_code: Optional[str] = None,
 ) -> dict[str, Any]:
     """由候选网格生成配置单。
 
@@ -147,6 +149,8 @@ def build_config_sheet(
         },
         "budget": budget,
         "copy_text": _format_copy_text(
+            etf_name=etf_name,
+            etf_code=etf_code,
             P0=P0,
             anchor_date=anchor_date,
             window_end=window_end,
@@ -180,8 +184,23 @@ def _anchor_label(start: str, end: Optional[str]) -> str:
     return f"{s} ~ {e}" if e and e != s else s
 
 
+
+def _etf_identity_line(etf_name: Optional[str], etf_code: Optional[str]) -> str:
+    name = (etf_name or "").strip()
+    code = (etf_code or "").strip()
+    if name and code and name != code:
+        return f"标的：{name}（{code}）"
+    if name:
+        return f"标的：{name}"
+    if code:
+        return f"标的：{code}"
+    return ""
+
+
 def _format_copy_text(
     *,
+    etf_name: Optional[str] = None,
+    etf_code: Optional[str] = None,
     P0: float,
     anchor_date: str,
     window_end: Optional[str],
@@ -199,6 +218,11 @@ def _format_copy_text(
 ) -> str:
     lines = [
         "【ETF网格罗盘配置单】回测窗内超额 Alpha 较高的参数组合",
+    ]
+    ident = _etf_identity_line(etf_name, etf_code)
+    if ident:
+        lines.append(ident)
+    lines.extend([
         f"涨跌类型：按百分比",
         f"波段基准价：{P0}（回测窗 {_anchor_label(anchor_date, window_end)} 的价格波动中枢）",
         f"网格步长：买入 {bd*100:.2f}% / 卖出 {sd*100:.2f}%",
@@ -209,5 +233,5 @@ def _format_copy_text(
         f"建议初始底仓：{suggested_inv} 份",
         f"价格波动区间（含缓冲）：{band_low} ~ {band_high}",
         "说明：历史回测不代表未来表现；请独立核验费用与交易规则。",
-    ]
+    ])
     return "\n".join(lines)
