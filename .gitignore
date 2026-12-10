@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.cache/
+data/raw/
+results/
+frontend/node_modules/
+frontend/dist/
+*.egg-info/
+.DS_Store
+*.log
+.idea/
+.vscode/

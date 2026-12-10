@@ -1,0 +1,151 @@
+@import "tailwindcss";
+
+:root {
+  --xh-bg: #f6f1ea;
+  --xh-card: #ffffff;
+  --xh-ink: #1c1917;
+  --xh-muted: #78716c;
+  --xh-line: #ebe4da;
+  --xh-orange: #f97316;
+  --xh-red: #ef4444;
+  --xh-green: #059669;
+}
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  background: var(--xh-bg);
+  color: var(--xh-ink);
+  font-family: "PingFang SC", "Noto Sans SC", "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+* { box-sizing: border-box; }
+
+.xh-shell { background: var(--xh-bg); color: var(--xh-ink); }
+.xh-wrap { max-width: 720px; margin: 0 auto; }
+@media (min-width: 1024px) {
+  .xh-wrap { max-width: 1080px; }
+}
+
+.xh-header {
+  background: linear-gradient(125deg, #fb923c 0%, #f97316 42%, #ef4444 100%);
+  box-shadow: 0 8px 24px rgba(249, 115, 22, 0.28);
+}
+
+.xh-logo {
+  width: 36px; height: 36px; border-radius: 12px;
+  background: rgba(255,255,255,0.22);
+  border: 1px solid rgba(255,255,255,0.35);
+  color: #fff; font-weight: 800; font-size: 13px;
+  display: grid; place-items: center;
+  backdrop-filter: blur(6px);
+}
+
+.xh-pill {
+  font-size: 11px; padding: 0.2rem 0.55rem; border-radius: 999px;
+  background: rgba(255,255,255,0.22); color: #fff;
+  border: 1px solid rgba(255,255,255,0.3);
+}
+.xh-pill-muted { background: rgba(0,0,0,0.12); border-color: transparent; color: #ffedd5; }
+
+.xh-tab {
+  padding: 0.4rem 0.85rem; border-radius: 999px; font-size: 13px;
+  color: rgba(255,255,255,0.88); white-space: nowrap;
+}
+.xh-tab-on { background: #fff; color: #c2410c; font-weight: 700; box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
+
+.xh-footer { border-top: 1px solid var(--xh-line); background: rgba(255,255,255,0.55); }
+
+.xh-card {
+  background: var(--xh-card);
+  border: 1px solid var(--xh-line);
+  border-radius: 18px;
+  box-shadow: 0 1px 2px rgba(28,25,23,0.03), 0 10px 28px rgba(120, 53, 15, 0.04);
+}
+
+.xh-btn {
+  background: linear-gradient(135deg, #fb923c, #ef4444);
+  color: #fff; border: none; border-radius: 999px;
+  padding: 0.55rem 1.05rem; font-weight: 700; cursor: pointer; font: inherit;
+  box-shadow: 0 6px 14px rgba(239, 68, 68, 0.22);
+}
+.xh-btn:disabled { opacity: 0.55; cursor: not-allowed; box-shadow: none; }
+.xh-btn-ghost {
+  background: #fff7ed; color: #c2410c; border: 1px solid #fdba74;
+  border-radius: 999px; padding: 0.45rem 0.9rem; font-weight: 650; cursor: pointer; font: inherit;
+}
+
+.xh-input {
+  background: #fff !important; border: 1px solid #e7e5e4 !important; color: #1c1917 !important;
+  border-radius: 12px; padding: 0.55rem 0.75rem; width: 100%; font: inherit;
+}
+.xh-label { display: block; font-size: 12px; color: var(--xh-muted); margin-bottom: 0.3rem; }
+
+.xh-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.xh-table th, .xh-table td { border-bottom: 1px solid #f5f5f4; padding: 0.55rem 0.35rem; text-align: left; }
+.xh-table th { color: var(--xh-muted); font-weight: 500; font-size: 12px; }
+
+.xh-seg {
+  display: inline-flex; background: #fff7ed; border: 1px solid #fed7aa; border-radius: 999px; padding: 3px; gap: 2px;
+}
+.xh-seg button {
+  border: 0; background: transparent; border-radius: 999px; padding: 0.35rem 0.75rem;
+  font-size: 13px; color: #9a3412; cursor: pointer; font: inherit;
+}
+.xh-seg button.on { background: #fff; color: #c2410c; font-weight: 700; box-shadow: 0 1px 4px rgba(0,0,0,0.06); }
+
+.xh-metric {
+  border-radius: 14px; background: linear-gradient(180deg, #fffaf5, #fff);
+  border: 1px solid #f3e8d8; padding: 0.85rem 0.9rem;
+}
+.xh-metric .k { font-size: 12px; color: var(--xh-muted); }
+.xh-metric .v { font-size: 1.35rem; font-weight: 800; letter-spacing: -0.02em; margin-top: 0.15rem; }
+
+.badge {
+  display: inline-flex; align-items: center; gap: 0.35rem; border-radius: 999px;
+  padding: 0.15rem 0.65rem; font-size: 0.75rem; border: 1px solid var(--xh-line); background: #fff;
+}
+.badge.warn { color: #b45309; border-color: #fde68a; background: #fffbeb; }
+.badge.danger { color: #b91c1c; border-color: #fecaca; background: #fef2f2; }
+.badge.ok { color: #047857; border-color: #a7f3d0; background: #ecfdf5; }
+.badge.info { color: #1d4ed8; border-color: #bfdbfe; background: #eff6ff; }
+
+input, select, button { font: inherit; }
+label.flex { display: flex; }
+input[type='checkbox'] { width: 1rem; height: 1rem; padding: 0; flex: 0 0 auto; }
+
+/* fix6：加大顶部「日线/分时」与小按钮的点击区域 */
+.xh-pill {
+  min-height: 36px; min-width: 52px; padding: 0.4rem 0.85rem; font-size: 12px;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.xh-tap {
+  min-height: 36px; min-width: 44px; padding: 0.35rem 0.7rem;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 999px;
+}
+.xh-copy-link {
+  min-height: 36px; padding: 0.35rem 0.2rem 0.35rem 0.5rem;
+  display: inline-flex; align-items: center;
+}
+
+.xh-scroll-hint {
+  margin-top: 0.6rem; text-align: center; font-size: 11px; color: #a8a29e; letter-spacing: 0.02em;
+}
+
+/* 交割单：表头与方向、日期不换行（桌面与手机一致；手机靠横向滑动） */
+.xh-delivery-table th,
+.xh-delivery-table td { white-space: nowrap; }
+
+/* 交割单：左侧「日期」列固定，手机横向滑动时仍能看到是哪天 */
+.xh-delivery-table { border-collapse: separate; border-spacing: 0; }
+.xh-delivery-table th.xh-sticky-col,
+.xh-delivery-table td.xh-sticky-col {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: var(--xh-card);
+  box-shadow: 1px 0 0 var(--xh-line), 6px 0 8px -6px rgba(28, 25, 23, 0.18);
+}
+.xh-delivery-table thead th.xh-sticky-col { z-index: 3; }

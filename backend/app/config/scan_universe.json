@@ -1,0 +1,55 @@
+{
+  "version": 2,
+  "description": "可编辑的常见 ETF 扫描清单（fix6 起 42 只：原 20 只全部保留，新增 22 只）。可增删条目；也可由扶摇 /api/meta/tickers/list?asset_type=fund-etf 补充名称。扫描默认只用本清单，避免对全市场 1000+ 只逐一请求。",
+  "items": [
+    {"thscode": "510050.SH", "name": "上证50ETF华夏", "category": "宽基"},
+    {"thscode": "510300.SH", "name": "沪深300ETF华泰柏瑞", "category": "宽基"},
+    {"thscode": "510500.SH", "name": "中证500ETF南方", "category": "宽基"},
+    {"thscode": "512100.SH", "name": "中证1000ETF南方", "category": "宽基"},
+    {"thscode": "159915.SZ", "name": "创业板ETF易方达", "category": "宽基"},
+    {"thscode": "159919.SZ", "name": "沪深300ETF嘉实", "category": "宽基"},
+    {"thscode": "588000.SH", "name": "科创50ETF华夏", "category": "宽基"},
+
+    {"thscode": "512010.SH", "name": "医药ETF易方达", "category": "行业"},
+    {"thscode": "512480.SH", "name": "半导体ETF国联安", "category": "行业"},
+    {"thscode": "512690.SH", "name": "酒ETF鹏华", "category": "行业"},
+    {"thscode": "512800.SH", "name": "银行ETF华宝", "category": "行业"},
+    {"thscode": "512880.SH", "name": "证券ETF国泰", "category": "行业"},
+    {"thscode": "515790.SH", "name": "光伏ETF华泰柏瑞", "category": "行业"},
+
+    {"thscode": "513050.SH", "name": "中概互联网ETF易方达", "category": "跨境"},
+    {"thscode": "513100.SH", "name": "纳指ETF国泰", "category": "跨境"},
+    {"thscode": "159941.SZ", "name": "纳指ETF广发", "category": "跨境"},
+
+    {"thscode": "518880.SH", "name": "黄金ETF华安", "category": "商品债券"},
+    {"thscode": "159985.SZ", "name": "豆粕ETF华夏", "category": "商品债券"},
+    {"thscode": "511010.SH", "name": "国债ETF国泰", "category": "商品债券"},
+    {"thscode": "511880.SH", "name": "银华日利ETF", "category": "商品债券"},
+
+    {"thscode": "563300.SH", "name": "中证2000ETF华泰柏瑞", "category": "宽基"},
+    {"thscode": "159338.SZ", "name": "中证A500ETF国泰", "category": "宽基"},
+    {"thscode": "510880.SH", "name": "红利ETF华泰柏瑞", "category": "宽基"},
+
+    {"thscode": "515880.SH", "name": "通信ETF国泰", "category": "行业"},
+    {"thscode": "515220.SH", "name": "煤炭ETF国泰", "category": "行业"},
+    {"thscode": "561910.SH", "name": "电池ETF招商", "category": "行业"},
+    {"thscode": "512400.SH", "name": "有色金属ETF南方", "category": "行业"},
+    {"thscode": "516150.SH", "name": "稀土ETF嘉实", "category": "行业"},
+    {"thscode": "512660.SH", "name": "军工ETF国泰", "category": "行业"},
+    {"thscode": "159819.SZ", "name": "人工智能ETF易方达", "category": "行业"},
+    {"thscode": "562500.SH", "name": "机器人ETF华夏", "category": "行业"},
+    {"thscode": "159869.SZ", "name": "游戏ETF华夏", "category": "行业"},
+    {"thscode": "159611.SZ", "name": "电力ETF广发", "category": "行业"},
+    {"thscode": "512200.SH", "name": "房地产ETF南方", "category": "行业"},
+    {"thscode": "159865.SZ", "name": "养殖ETF国泰", "category": "行业"},
+    {"thscode": "159870.SZ", "name": "化工ETF鹏华", "category": "行业"},
+    {"thscode": "159928.SZ", "name": "消费ETF汇添富", "category": "行业"},
+    {"thscode": "159206.SZ", "name": "卫星ETF永赢", "category": "行业"},
+
+    {"thscode": "513180.SH", "name": "恒生科技ETF华夏", "category": "跨境"},
+    {"thscode": "513120.SH", "name": "港股创新药ETF广发", "category": "跨境"},
+    {"thscode": "513500.SH", "name": "标普500ETF博时", "category": "跨境"},
+
+    {"thscode": "159981.SZ", "name": "能源化工ETF建信", "category": "商品债券"}
+  ]
+}

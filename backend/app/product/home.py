@@ -1,0 +1,275 @@
+"""首页：周期切换的超额收益榜 + 每日交易信号回顾；支持日线稳健 / 分时高频。"""
+from __future__ import annotations
+
+import time
+from typing import Any, Optional
+
+import pandas as pd
+
+from backend.app.data.fuyao import (
+    FuyaoDataError,
+    beijing_today,
+    fetch_daily_bars,
+    fetch_daily_bars_batch,
+    fetch_etf_ticker_map,
+)
+from backend.app.data.quality import validate_bars
+from backend.app.domain.config import AccountConfig, CandidateSpace, CostConfig
+from backend.app.product.settlement_infer import infer_settlement
+from backend.app.product.ranking_tiers import (
+    LOSS_REDUCED_SECTION_TITLE,
+    reorder_signals_like_ranking,
+    sort_ranking_by_tiers,
+)
+from backend.app.product.signals import build_signal_card
+from backend.app.product.window_backtest import run_product_window
+from backend.app.scan.universe import enrich_names_from_ticker_map, load_universe
+
+WINDOW_CHOICES_DAILY = {30, 90, 365}
+WINDOW_CHOICES_INTRADAY = {7, 15, 20}
+
+
+def run_home(
+    account: AccountConfig,
+    costs: CostConfig,
+    *,
+    window_days: int = 90,
+    start: Optional[str] = None,
+    end: Optional[str] = None,
+    thscodes: Optional[list[str]] = None,
+    use_synthetic: bool = False,
+    space: Optional[CandidateSpace] = None,
+    sleep_between_batches: float = 0.6,
+    mode: str = "daily",
+    asymmetric: bool = False,
+    minute_scale: int = 5,
+) -> dict[str, Any]:
+    mode = "intraday" if mode == "intraday" else "daily"
+    if mode == "daily" and window_days not in WINDOW_CHOICES_DAILY:
+        return {"ok": False, "error": f"日线 window_days 仅支持 {sorted(WINDOW_CHOICES_DAILY)}"}
+    if mode == "intraday" and window_days not in WINDOW_CHOICES_INTRADAY:
+        # 兼容误传日线周期
+        if window_days in WINDOW_CHOICES_DAILY:
+            window_days = {30: 15, 90: 15, 365: 20}[window_days]
+        else:
+            return {"ok": False, "error": f"分时 window_days 仅支持 {sorted(WINDOW_CHOICES_INTRADAY)}"}
+
+    space = space or CandidateSpace()
+    today = beijing_today()
+    end = end or today.isoformat()
+    start = start or "2022-01-04"
+
+    uni = load_universe()
+    items = uni["items"]
+    if thscodes:
+        want = {c.strip().upper() for c in thscodes}
+        items = [it for it in items if it["thscode"] in want]
+        known = {it["thscode"] for it in items}
+        for c in want:
+            if c not in known:
+                items.append({"thscode": c, "name": c, "category": "自定义"})
+
+    list_note = ""
+    if mode == "daily" and not use_synthetic:
+        try:
+            tmap = fetch_etf_ticker_map()
+            items = enrich_names_from_ticker_map(items, tmap)
+            list_note = f"已用扶摇 ETF 目录补全名称（约 {len(tmap)} 只）。"
+        except Exception as e:  # noqa: BLE001
+            list_note = f"扶摇目录不可用（{type(e).__name__}），沿用本地清单名称。"
+    elif mode == "intraday":
+        list_note = (
+            f"分时高频版使用新浪 {minute_scale} 分钟 K 线（非官方，单次约 1970 根上限）；"
+            "失败标的会明确报错，不伪造数据。"
+        )
+
+    codes = [it["thscode"] for it in items]
+    meta = {it["thscode"]: it for it in items}
+    bars_by: dict[str, pd.DataFrame] = {}
+    fetch_errors: dict[str, str] = {}
+    warnings: list[str] = []
+    data_source = "fuyao"
+
+    if mode == "intraday":
+        from backend.app.data.sina_mins import SinaMinsError, fetch_sina_mins
+
+        data_source = "sina_mins"
+        for code in codes:
+            try:
+                df, _m, w = fetch_sina_mins(code, scale=minute_scale)
+                bars_by[code] = df
+                warnings.extend(w)
+                time.sleep(0.15)  # 礼貌限速
+            except SinaMinsError as e:
+                fetch_errors[code] = e.message
+            except Exception as e:  # noqa: BLE001
+                fetch_errors[code] = str(e)
+    elif use_synthetic:
+        data_source = "synthetic"
+        for code in codes:
+            try:
+                df, _, w = fetch_daily_bars(code, start, end, use_synthetic=True)
+                bars_by[code] = df
+                warnings.extend(w)
+            except Exception as e:  # noqa: BLE001
+                fetch_errors[code] = str(e)
+    else:
+        for i in range(0, len(codes), 10):
+            chunk = codes[i : i + 10]
+            try:
+                got, w = fetch_daily_bars_batch(chunk, start, end)
+                bars_by.update(got)
+                warnings.extend(w)
+            except FuyaoDataError as e:
+                warnings.append(f"批量失败（{e.category}），改逐只：{','.join(chunk)}")
+                for code in chunk:
+                    try:
+                        df, _, w = fetch_daily_bars(code, start, end, use_synthetic=False)
+                        bars_by[code] = df
+                        warnings.extend(w)
+                    except FuyaoDataError as e2:
+                        fetch_errors[code] = e2.message
+            if i + 10 < len(codes) and sleep_between_batches > 0:
+                time.sleep(sleep_between_batches)
+
+    ranking = []
+    signals = []
+    signal_date = None
+    bar_unit = "minute" if mode == "intraday" else "day"
+
+    for code in codes:
+        m = meta[code]
+        base = {"thscode": code, "name": m.get("name") or code, "category": m.get("category")}
+        if code in fetch_errors:
+            ranking.append({**base, "ok": False, "reason": fetch_errors[code], "alpha": None})
+            continue
+        df = bars_by.get(code)
+        if df is None or df.empty:
+            ranking.append({**base, "ok": False, "reason": "无行情", "alpha": None})
+            continue
+        if mode == "daily":
+            qr = validate_bars(df, min_rows=min(60, window_days))
+            if not qr.ok:
+                ranking.append({**base, "ok": False, "reason": "；".join(qr.issues[:2]), "alpha": None})
+                continue
+
+        # 分时按类别推断 T+0/T+1
+        acc = account
+        if mode == "intraday":
+            stl = infer_settlement(m.get("category"), code)
+            if stl != account.settlement:
+                acc = account.model_copy(update={"settlement": stl})
+
+        result = run_product_window(
+            df, acc, costs, space, window_days=window_days, asymmetric=asymmetric, bar_unit=bar_unit, fast=True
+        )
+        if not result.get("ok"):
+            ranking.append({**base, "ok": False, "reason": result.get("reason"), "alpha": None})
+            continue
+
+        pm = result["product_metrics"]
+        row = {
+            **base,
+            "ok": True,
+            "alpha": pm["alpha"],
+            "full_account_return": pm["full_account_return"],
+            "roic": pm["roic"],
+            "benchmark_return": pm["benchmark_return"],
+            "capital_utilization": pm["capital_utilization"],
+            "win_rate": pm.get("win_rate"),
+            "max_drawdown": result["scenario_neutral"]["max_drawdown"],
+            "test_start": result["test_start"],
+            "test_end": result["test_end"],
+            "window_days": result["window_days"],
+            "delta": result["deployed"]["delta"],
+            "buy_delta": result["deployed"].get("buy_delta"),
+            "sell_delta": result["deployed"].get("sell_delta"),
+            "quantity_per_grid": result["deployed"]["quantity_per_grid"],
+            "fund_slices": result["deployed"].get("fund_slices"),
+            "P0": result["deployed"]["P0"],
+            "trade_count": result.get("trade_count"),
+            "settlement": acc.settlement.value,
+            # 对照：首日开盘锚点独立选参（不影响主口径 alpha 与排序）
+            "anchor_comparison": result.get("anchor_comparison"),
+            "first_open_anchor_alpha": ((result.get("anchor_comparison") or {}).get("first_open_anchor") or {}).get("alpha"),
+        }
+        ranking.append(row)
+
+        card = build_signal_card(
+            thscode=code,
+            name=base["name"],
+            fills=result["fills"],
+            equity_series=result["equity_series"],
+            deployed=result["deployed"],
+            product_metrics=pm,
+        )
+        signals.append(card)
+        signal_date = signal_date or card.get("date")
+
+        result.pop("state", None)
+        result.pop("candidate", None)
+
+    sort_ranking_by_tiers(ranking)
+    signals = reorder_signals_like_ranking(signals, ranking)
+
+    if mode == "daily":
+        period_label = {30: "近30个交易日", 90: "近90个交易日", 365: "近365个交易日"}.get(
+            window_days, f"近{window_days}日"
+        )
+    else:
+        period_label = {7: "近7个交易日", 15: "近15个交易日", 20: "近20个交易日"}.get(
+            window_days, f"近{window_days}个交易日"
+        )
+
+    return {
+        "ok": True,
+        "mode": "intraday_hf" if mode == "intraday" else "daily_robust",
+        "mode_label": "分时高频版" if mode == "intraday" else "日线稳健版",
+        "intraday_available": True,
+        "intraday_note": (
+            None
+            if mode == "daily"
+            else f"新浪 {minute_scale} 分钟线；持仓周期按天计、适合不超过约一个月的高频网格。"
+        ),
+        "window_days": window_days,
+        "period_label": period_label,
+        "asymmetric": asymmetric,
+        "data_source": data_source if not use_synthetic else "synthetic",
+        "is_synthetic": use_synthetic and mode == "daily",
+        "price_basis": "forward_adjusted" if mode == "daily" else "unadjusted_intraday",
+        "universe_count": len(codes),
+        "universe_note": (
+            "手册写选取约 27～28 只热门指数 ETF；"
+            f"当前用本地可编辑清单 {len(codes)} 只（原 20 只全部保留，含两只纳指标的与两只沪深300；另新增 22 只常见宽基、行业、跨境与商品 ETF）。"
+        ),
+        "ranking": ranking,
+        "ranking_order": "segmented_by_full_account_return",
+        "ranking_segments": {
+            "positive": "整体收益（网格全账户收益率）> 0，段内按超额 Alpha 从高到低",
+            "loss_reduced": "整体收益 ≤ 0，段内按超额 Alpha 从高到低；标「减少亏损」：比满仓持有亏得少，但整体仍亏",
+            "failed": "回测失败，放最后",
+        },
+        "loss_reduced_section_title": LOSS_REDUCED_SECTION_TITLE,
+        "signals": signals,
+        "signal_date": signal_date,
+        "list_note": list_note,
+        "warnings": warnings[:30],
+        "metric_definitions": {
+            "alpha": "超额 Alpha = 网格全账户收益率 − 满仓持有基准收益率",
+            "full_account_return": "全账户收益率含闲置现金",
+            "roic": "ROIC = 网格收益金额 / 实际投入资金",
+            "benchmark": "基准 = 窗口首根收盘尽量满仓后持有不动",
+            "win_rate": "胜率 = 网格累计收益高于满仓持有的（日/bar）占比",
+            "selection": "参数按窗口内超额 Alpha 最高选取（手册口径）",
+            "ranking_order": "榜单分两段：整体收益为正的在前，整体收益为负的在后并标「减少亏损」；各段内按超额 Alpha 从高到低",
+            "anchor_comparison": (
+                "超额 Alpha 主口径用中枢锚点（手册口径，窗口价格波动中枢，用了整个窗口的价格）；"
+                "「首日开盘锚点超额」是把网格锚点换成回测段第一根 K 线开盘价后，用同一搜索空间独立重新选参得到的超额 Alpha。"
+                "两者差距反映事后知道中枢带来的优势。榜单排序只按主口径。"
+            ),
+        },
+        "disclaimer": (
+            "榜单按历史窗口内 Alpha 寻优结果排序，不是最优、稳赚或投资建议；"
+            "单边行情下网格可能跑输持有。"
+        ),
+    }
