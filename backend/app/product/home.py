@@ -240,7 +240,7 @@ def run_home(
         "universe_count": len(codes),
         "universe_note": (
             "手册写选取约 27～28 只热门指数 ETF；"
-            f"当前用本地可编辑清单 {len(codes)} 只（原 20 只全部保留，含两只纳指标的与两只沪深300；另新增 22 只常见宽基、行业、跨境与商品 ETF）。"
+            f"当前用本地可编辑清单 {len(codes)} 只，涵盖常见宽基、行业、跨境与商品 ETF，可自行增删。"
         ),
         "ranking": ranking,
         "ranking_order": "segmented_by_full_account_return",

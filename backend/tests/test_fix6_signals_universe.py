@@ -21,6 +21,17 @@ NEW_22 = [
     "159865.SZ", "159870.SZ", "159928.SZ", "159206.SZ", "513180.SH", "513120.SH", "513500.SH",
     "159981.SZ",
 ]
+PREV_25 = [
+    "159516.SZ", "512760.SH", "513310.SH", "159502.SZ", "159892.SZ", "159530.SZ", "515050.SH",
+    "159992.SZ", "159967.SZ", "159707.SZ", "159531.SZ", "516780.SH", "159326.SZ", "159859.SZ",
+    "159307.SZ", "513520.SH", "159227.SZ", "512980.SH", "159201.SZ", "513090.SH", "513350.SH",
+    "159605.SZ", "159740.SZ", "159792.SZ", "159509.SZ",
+]
+NEW_21 = [
+    "159949.SZ", "588220.SH", "517520.SH", "159852.SZ", "513400.SH", "159901.SZ", "512170.SH",
+    "159920.SZ", "159766.SZ", "159851.SZ", "515170.SH", "562800.SH", "513030.SH", "159732.SZ",
+    "159667.SZ", "516510.SH", "515030.SH", "159825.SZ", "560080.SH", "513080.SH", "515210.SH",
+]
 
 
 def _card(fills, equity, signal_date=None):
@@ -78,11 +89,15 @@ def test_signal_ignores_other_days_and_keeps_sell_priority():
 def test_universe_has_42_including_original_20():
     uni = load_universe()
     codes = [it["thscode"] for it in uni["items"]]
-    assert len(codes) == 42
-    assert len(set(codes)) == 42
+    assert len(codes) == 88
+    assert len(set(codes)) == 88
     assert codes[:20] == ORIGINAL_20  # 原 20 只全部保留且顺序不变
     for c in NEW_22:
         assert c in codes
+    assert len(PREV_25) == 25 and len(NEW_21) == 21
+    for c in PREV_25 + NEW_21:
+        assert c in codes
+    assert set(codes) == set(ORIGINAL_20) | set(NEW_22) | set(PREV_25) | set(NEW_21)
     for c in codes:
         assert re.fullmatch(r"\d{6}\.(SH|SZ)", c), c
         bare, exch = c.split(".")

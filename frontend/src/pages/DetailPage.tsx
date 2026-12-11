@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { copyText, COPY_FAIL_HINT } from '@/lib/clipboard'
 import { DEFAULT_WINDOW, homeHref, parseMode, parseWindow, type Mode } from '@/lib/modeUrl'
@@ -65,6 +65,7 @@ export function DetailPage() {
       const r = await fetchProductDetail(body)
       if (!r.ok) throw new Error(r.error || '加载失败')
       setData(r)
+      if (r.thscode) setCode(String(r.thscode))
       if (r.manual_step?.system_defaults && !buyPct) {
         setBuyPct(String(r.manual_step.system_defaults.buy_pct))
         setSellPct(String(r.manual_step.system_defaults.sell_pct))
@@ -105,6 +106,20 @@ export function DetailPage() {
     setSp(next, { replace: true })
   }
 
+  // 收益模拟图的实际宽度：用来判断买卖点标记会不会互相压住（手机上图更窄，更容易重叠）
+  const simChartWrap = useRef<HTMLDivElement | null>(null)
+  const simChartRef = useRef<any>(null)
+  const [simChartWidth, setSimChartWidth] = useState(0)
+  useEffect(() => {
+    const el = simChartWrap.current
+    if (!el) return
+    const update = () => setSimChartWidth(el.clientWidth)
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [data])
+
   const simOption = useMemo(() => {
     const series = data?.simulation?.equity_series || []
     if (!series.length) return null
@@ -135,7 +150,7 @@ export function DetailPage() {
       return series.findIndex((e: any) => dateOnly(e.date) === k)
     }
     // 同一根 K 线上多笔同方向成交合并为一个标记（显示笔数），避免完全重叠
-    const marks = (side: string, color: string, label: string) => {
+    const countByBar = (side: string) => {
       const byBar = new Map<number, number>()
       fills.forEach((f: any, fi: number) => {
         if (f.side !== side) return
@@ -143,12 +158,36 @@ export function DetailPage() {
         if (i < 0) return
         byBar.set(i, (byBar.get(i) || 0) + 1)
       })
-      return Array.from(byBar.entries()).map(([i, n]) => ({
-        coord: [i, series[i].price_nav],
-        value: n > 1 ? `${label}${n}` : label,
-        itemStyle: { color },
-      }))
+      return byBar
     }
+    const buyBars = countByBar('buy')
+    const sellBars = countByBar('sell')
+    // 同一根 K 线既有买入又有卖出时，B 放在股价线下方、S 放在上方，避免两个圆点完全重叠显示成「BS」
+    // 标记排布：
+    // 1) 同一根 K 线既有买入又有卖出时，B 在股价线下方、S 在上方；
+    // 2) 相邻几根 K 线的标记离得太近会互相压住（例如前一天的 B 和后一天的 S 叠成「BS」），
+    //    这时把后一个标记沿竖直方向挪开，并用细线连回它对应的股价点。
+    type Mk = { i: number; side: 'buy' | 'sell'; n: number }
+    const all: Mk[] = [
+      ...Array.from(buyBars.entries()).map(([i, n]) => ({ i, side: 'buy' as const, n })),
+      ...Array.from(sellBars.entries()).map(([i, n]) => ({ i, side: 'sell' as const, n })),
+    ].sort((a, b) => a.i - b.i || (a.side === 'sell' ? -1 : 1))
+    // 先不挪动标记；图渲染出来后，用图表自己的坐标换算（像素）再排布，见下面的 effect
+    const laid = all.map((m) => ({ ...m, dy: 0 }))
+    const toPoint = (m: { i: number; n: number; dy: number }, color: string, label: string) => ({
+      coord: [m.i, series[m.i].price_nav],
+      value: m.n > 1 ? `${label}${m.n}` : label,
+      symbolOffset: [0, m.dy],
+      itemStyle: { color },
+    })
+    const buyMarks = laid.filter((m) => m.side === 'buy').map((m) => toPoint(m, '#059669', 'B'))
+    const sellMarks = laid.filter((m) => m.side === 'sell').map((m) => toPoint(m, '#e11d48', 'S'))
+    const leaderLines = laid
+      .filter((m) => Math.abs(m.dy) > 0)
+      .map((m) => [
+        { coord: [m.i, series[m.i].price_nav], symbol: 'circle', symbolSize: 4 },
+        { coord: [m.i, series[m.i].price_nav], symbol: 'none', symbolOffset: [0, m.dy] },
+      ])
 
     return {
       tooltip: { trigger: 'axis' },
@@ -184,14 +223,107 @@ export function DetailPage() {
           itemStyle: { color: '#3b82f6' },
           markPoint: {
             symbol: 'circle',
-            symbolSize: 26,
+            symbolSize: 22,
             label: { color: '#fff', fontSize: 10, fontWeight: 700 },
-            data: [...marks('buy', '#059669', 'B'), ...marks('sell', '#e11d48', 'S')] as any,
+            data: [...buyMarks, ...sellMarks] as any,
+          },
+          markLine: {
+            silent: true,
+            symbol: 'none',
+            lineStyle: { color: '#a8a29e', width: 1, type: 'solid' },
+            label: { show: false },
+            data: leaderLines as any,
           },
         },
       ],
     }
   }, [data])
+
+  // 买卖点排布：渲染后读取每个标记对应股价点的真实像素位置，
+  // 同一根 K 线既买又卖时 B 在下、S 在上；相邻标记会压住时沿竖直方向挪开，并用细线连回股价点。
+  // 挪动范围限制在绘图区内，避免标记被裁掉。
+  useEffect(() => {
+    const inst = simChartRef.current?.getEchartsInstance?.()
+    const series = data?.simulation?.equity_series || []
+    if (!inst || !simOption || !series.length) return
+    const SIZE = 22
+    const fills: any[] = data?.simulation?.fills || []
+    const byBar = (side: string) => {
+      const m = new Map<number, number>()
+      fills.forEach((f: any) => {
+        if (f.side !== side) return
+        const bi = f?.bar_index
+        if (typeof bi === 'number' && bi >= 0 && bi < series.length) m.set(bi, (m.get(bi) || 0) + 1)
+      })
+      return m
+    }
+    const buyBars = byBar('buy')
+    const sellBars = byBar('sell')
+    // 与 simOption 中的标记顺序一致：先买后卖
+    const order = [
+      ...Array.from(buyBars.entries()).map(([i, n]) => ({ i, side: 'buy' as const, n })),
+      ...Array.from(sellBars.entries()).map(([i, n]) => ({ i, side: 'sell' as const, n })),
+    ]
+    const sorted = [...order].sort((a, b) => a.i - b.i || (a.side === 'sell' ? -1 : 1))
+    let rect: any = null
+    try {
+      rect = (inst as any).getModel().getComponent('grid').coordinateSystem.getRect()
+    } catch {
+      return
+    }
+    const topLimit = rect.y + SIZE / 2 + 1
+    const bottomLimit = rect.y + rect.height - SIZE / 2 - 1
+    const placed: { x: number; y: number }[] = []
+    const dyOf = new Map<string, number>()
+    for (const m of sorted) {
+      const pt = inst.convertToPixel({ seriesIndex: 1 }, [m.i, series[m.i].price_nav]) as number[]
+      if (!pt) continue
+      const [x, y0] = pt
+      const both = buyBars.has(m.i) && sellBars.has(m.i)
+      const base = both ? (m.side === 'buy' ? 14 : -14) : 0
+      // 以 2px 为步长，从离默认位置最近的地方开始找空位，避免大步长跳过可用的空隙
+      const cands: number[] = [base]
+      for (let k = 1; k <= 200; k++) cands.push(base - 2 * k, base + 2 * k)
+      let chosen: number | null = null
+      let fb = base
+      let fbScore = Infinity
+      for (const dy of cands) {
+        const y = y0 + dy
+        if (y < topLimit || y > bottomLimit) continue
+        const hits = placed.filter((q) => Math.hypot(q.x - x, q.y - y) < SIZE + 2)
+        if (!hits.length) {
+          chosen = dy
+          break
+        }
+        if (hits.length < fbScore) {
+          fbScore = hits.length
+          fb = dy
+        }
+      }
+      if (chosen === null) {
+        // 竖直方向放不下：夹在绘图区内，选重叠最少的位置
+        chosen = Math.min(Math.max(y0 + fb, topLimit), bottomLimit) - y0
+      }
+      placed.push({ x, y: y0 + chosen })
+      dyOf.set(`${m.side}-${m.i}`, chosen)
+    }
+    const mk = (m: { i: number; side: 'buy' | 'sell'; n: number }) => {
+      const dy = dyOf.get(`${m.side}-${m.i}`) ?? 0
+      return {
+        coord: [m.i, series[m.i].price_nav],
+        value: m.n > 1 ? `${m.side === 'buy' ? 'B' : 'S'}${m.n}` : m.side === 'buy' ? 'B' : 'S',
+        symbolOffset: [0, dy],
+        itemStyle: { color: m.side === 'buy' ? '#059669' : '#e11d48' },
+      }
+    }
+    const leaders = order
+      .filter((m) => Math.abs(dyOf.get(`${m.side}-${m.i}`) ?? 0) > 0.5)
+      .map((m) => [
+        { coord: [m.i, series[m.i].price_nav], symbol: 'circle', symbolSize: 4 },
+        { coord: [m.i, series[m.i].price_nav], symbol: 'none', symbolOffset: [0, dyOf.get(`${m.side}-${m.i}`) ?? 0] },
+      ])
+    inst.setOption({ series: [{}, { markPoint: { data: order.map(mk) }, markLine: { data: leaders } }] })
+  }, [simOption, data, simChartWidth])
 
   const cs = data?.config_sheet
   const suit = data?.suitability
@@ -238,7 +370,7 @@ export function DetailPage() {
         <div className="flex flex-wrap gap-2 items-end">
           <div className="flex-1 min-w-[140px]">
             <label className="xh-label">ETF 代码</label>
-            <input className="xh-input" value={code} onChange={(e) => setCode(e.target.value)} placeholder="如 159915.SZ" />
+            <input className="xh-input" value={code} onChange={(e) => setCode(e.target.value)} placeholder="输入 6 位代码，如 159915" />
           </div>
           <div>
             <label className="xh-label">模式</label>
@@ -398,7 +530,12 @@ export function DetailPage() {
                 </div>
               </div>
             )}
-            {simOption && <ReactECharts className="mt-3" option={simOption} style={{ height: 270 }} />}
+            <div className="mt-3 overflow-x-auto">
+              <div ref={simChartWrap} style={{ minWidth: 640 }}>
+                {simOption && <ReactECharts ref={simChartRef} option={simOption} notMerge style={{ height: 270 }} />}
+              </div>
+            </div>
+            <p className="mt-1 text-[11px] text-stone-400 sm:hidden">手机屏幕较窄，图表可以左右滑动查看买卖点</p>
             <p className="text-[11px] text-stone-400 mt-1">红线网格净值 · 蓝线股价（归一）· B/S 为回测成交</p>
 
             {anchorCmp && <AnchorComparison cmp={anchorCmp} />}

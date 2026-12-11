@@ -18,6 +18,7 @@ from backend.app.domain.config import (
     DataRequest,
     ResearchConfig,
 )
+from backend.app.domain.symbols import normalize_thscode
 from backend.app.export.results import RESULTS_ROOT
 from backend.app.service.research_runner import run_research
 from backend.app.data.fuyao import (
@@ -71,7 +72,7 @@ def api_run_research(req: ResearchRequest) -> dict[str, Any]:
         settlement=SettlementRule(req.settlement),
     )
     data = DataRequest(
-        thscode=req.thscode,
+        thscode=normalize_thscode(req.thscode),
         start=req.start,
         end=req.end,
         use_synthetic=req.use_synthetic,
@@ -242,7 +243,7 @@ def api_run_scan(req: ScanRequest) -> dict[str, Any]:
         min_trading_days=req.min_trading_days,
         min_median_amount=req.min_median_amount,
         top_n_plans=req.top_n_plans,
-        thscodes=req.thscodes,
+        thscodes=[normalize_thscode(c) for c in req.thscodes] if req.thscodes else req.thscodes,
         use_synthetic=req.use_synthetic,
     )
 
@@ -319,9 +320,9 @@ def _cache_params(req, exclude: tuple[str, ...] = ()) -> dict[str, Any]:
     data = req.model_dump()
     data.pop("force_refresh", None)
     if data.get("thscodes"):
-        data["thscodes"] = sorted({str(c).strip().upper() for c in data["thscodes"]})
+        data["thscodes"] = sorted({normalize_thscode(str(c)) for c in data["thscodes"]})
     if data.get("thscode"):
-        data["thscode"] = str(data["thscode"]).strip().upper()
+        data["thscode"] = normalize_thscode(str(data["thscode"]))
     for k in exclude:
         data.pop(k, None)
     return data
@@ -341,7 +342,7 @@ def api_product_home(req: ProductHomeRequest) -> dict[str, Any]:
             window_days=req.window_days,
             start=req.start,
             end=req.end,
-            thscodes=req.thscodes,
+            thscodes=[normalize_thscode(c) for c in req.thscodes] if req.thscodes else req.thscodes,
             use_synthetic=req.use_synthetic,
             mode=req.mode,
             asymmetric=req.asymmetric,
@@ -366,7 +367,7 @@ def api_product_detail(req: ProductDetailRequest) -> dict[str, Any]:
 
     def compute() -> dict[str, Any]:
         return run_detail(
-            req.thscode,
+            normalize_thscode(req.thscode),
             account,
             costs,
             window_days=req.window_days,

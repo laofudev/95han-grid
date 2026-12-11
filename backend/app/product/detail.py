@@ -86,7 +86,9 @@ def run_detail(
     today = beijing_today()
     end = end or today.isoformat()
     start = start or "2022-01-04"
-    thscode = thscode.strip().upper()
+    from backend.app.domain.symbols import normalize_thscode
+
+    thscode = normalize_thscode(thscode)
     mode = "intraday" if mode == "intraday" else "daily"
 
     name = thscode
