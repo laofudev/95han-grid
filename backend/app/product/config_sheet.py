@@ -90,17 +90,17 @@ def build_config_sheet(
 
     sheet = {
         "title": "优选网格配置单",
-        "framing": "回测窗口内超额 Alpha 最高的参数组合",
+        "framing": "回测窗口内按首日开盘锚点、中性双路径平均选出的超额 Alpha 较高参数组合；步长按 ATR×最多 2 倍定尺度",
         "price_type": "按百分比",
         "anchor_price": P0,
         "anchor_date": anchor_date,
-        "anchor_field": "close_or_deploy_open",
+        "anchor_field": "first_bar_open",
         "anchor_window_start": anchor_date,
         "anchor_window_end": window_end,
         "anchor_label": _anchor_label(anchor_date, window_end),
         "anchor_note": (
-            f"波段基准价 {P0} 是回测窗（{_anchor_label(anchor_date, window_end)}）内按成交额加权的收盘均价，"
-            f"即整段窗口的价格波动中枢，不对应窗口起始日 {anchor_date} 当天的价格；比最新价更具策略延续性。"
+            f"波段基准价 {P0} 是回测窗首根 K 线（{anchor_date}）开盘价，窗口开始时已知，无前视；"
+            f"网格线以此为锚点。回测窗 {_anchor_label(anchor_date, window_end)}。"
             f"配置单仅使用截至 {current_price_date} 可见的数据。"
         ),
         "grid_step": {
@@ -224,7 +224,7 @@ def _format_copy_text(
         lines.append(ident)
     lines.extend([
         f"涨跌类型：按百分比",
-        f"波段基准价：{P0}（回测窗 {_anchor_label(anchor_date, window_end)} 的价格波动中枢）",
+        f"波段基准价：{P0}（回测窗首根 K 线 {str(anchor_date)[:10]} 开盘价）",
         f"网格步长：买入 {bd*100:.2f}% / 卖出 {sd*100:.2f}%",
         f"下一次买入价：< {next_buy if next_buy is not None else '—'}",
         f"下一次卖出价：> {next_sell if next_sell is not None else '—'}",

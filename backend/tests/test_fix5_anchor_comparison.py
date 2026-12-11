@@ -1,9 +1,8 @@
-"""fix5：首日开盘锚点对照超额。
+"""fix5：锚点对照字段（t69 后主口径改为首日开盘）。
 
-- 主口径（中枢锚点）选参结果不因新增对照而改变；
-- 对照锚点确实是回测段第一根 K 线开盘价；
-- 对照与独立调用 search_max_alpha(P0=首日开盘) 一致；
-- 缓存算法版本升到 3，旧版本（2）缓存失效。
+- 主口径是首日开盘锚点；中枢为对照；
+- 对照/主口径字段仍暴露 center_anchor 与 first_open_anchor；
+- 缓存算法版本 >= 3（现已到 7）。
 """
 from __future__ import annotations
 
@@ -48,26 +47,29 @@ def test_first_bar_open_is_window_first_bar_open():
 
 
 def test_main_center_anchor_unchanged():
-    """主口径仍是窗口中枢锚点，且与直接调用 search_max_alpha 的结果一致。"""
+    """主口径改为首日开盘；中枢仍作为对照暴露，并可用独立中枢搜索复现。"""
     df = _df()
     test = df.reset_index(drop=True).iloc[-90:].reset_index(drop=True)
     center = compute_band_center(test)
-    direct = search_max_alpha(test, _acc(), _costs(), current_price=float(test.iloc[-1]["close"]))
+    fo = float(test.iloc[0]["open"])
+    direct_fo = search_max_alpha(test, _acc(), _costs(), P0=fo, current_price=float(test.iloc[-1]["close"]))
+    direct_c = search_max_alpha(test, _acc(), _costs(), P0=center["center"], current_price=float(test.iloc[-1]["close"]))
     r = run_product_window(df, _acc(), _costs(), CandidateSpace(), window_days=90)
-    assert r["ok"] and direct["ok"]
-    assert r["deployed"]["P0"] == center["center"] == direct["anchor_price"]
-    assert r["buy_delta"] == direct["buy_delta"]
-    assert r["sell_delta"] == direct["sell_delta"]
-    assert r["train_selected"]["n_slices"] == direct["n_slices"]
-    assert r["product_metrics"]["alpha"] == direct["alpha"]
+    assert r["ok"] and direct_fo["ok"] and direct_c["ok"]
+    assert r["deployed"]["P0"] == fo == direct_fo["anchor_price"]
+    assert r["buy_delta"] == direct_fo["buy_delta"]
+    assert r["product_metrics"]["alpha"] == direct_fo["alpha"]
     c = r["anchor_comparison"]["center_anchor"]
     assert c["anchor_price"] == center["center"]
-    assert c["alpha"] == r["product_metrics"]["alpha"]
-    assert c["buy_delta"] == direct["buy_delta"]
-    assert c["fund_slices"] == direct["n_slices"]
+    assert abs(c["alpha"] - direct_c["alpha"]) < 1e-9
+    assert c["buy_delta"] == direct_c["buy_delta"]
+    assert c["fund_slices"] == direct_c["n_slices"]
+    f = r["anchor_comparison"]["first_open_anchor"]
+    assert f["alpha"] == r["product_metrics"]["alpha"]
 
 
 def test_comparison_matches_independent_first_open_search():
+    """主口径 first_open 与独立搜索一致；gap = center - first_open。"""
     df = _df(420, seed=5)
     test = df.reset_index(drop=True).iloc[-90:].reset_index(drop=True)
     fo = float(test.iloc[0]["open"])
@@ -104,18 +106,19 @@ def test_home_and_detail_expose_comparison():
     assert rows
     for row in rows:
         cmp_ = row["anchor_comparison"]
-        assert cmp_["center_anchor"]["alpha"] == row["alpha"]
+        assert cmp_["first_open_anchor"]["alpha"] == row["alpha"]
         assert row["first_open_anchor_alpha"] == cmp_["first_open_anchor"]["alpha"]
     assert "anchor_comparison" in h["metric_definitions"]
 
     d = run_detail("510300.SH", _acc(), _costs(), window_days=90, use_synthetic=True)
     assert d["ok"]
     assert d["anchor_comparison"]["first_open_anchor"]["ok"]
+    assert d["anchor_comparison"]["first_open_anchor"]["is_primary"] is True
     assert d["window_meta"]["anchor_comparison"] == d["anchor_comparison"]
 
 
 def test_cache_algo_version_bumped_and_old_v2_invalid(tmp_path, monkeypatch):
-    assert result_cache.ALGO_VERSION >= 3
+    assert result_cache.ALGO_VERSION >= 8
     monkeypatch.setattr(result_cache, "RESULT_CACHE_DIR", tmp_path / "product_results")
     monkeypatch.setattr(result_cache, "BARS_CACHE_DIR", tmp_path / "bars")
     (tmp_path / "bars").mkdir()

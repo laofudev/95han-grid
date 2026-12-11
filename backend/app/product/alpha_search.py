@@ -1,7 +1,12 @@
 """按回测窗口超额 Alpha 最高选参（对齐手册：量化回测找超额收益最高组合）。
 
 与旧「稳健候选」（压力损失、不用历史收益）不同：此处在窗口内对候选做中性情景回测，
-取全账户收益 − 满仓持有 最大者。这是手册口径的在窗寻优，不是样本外承诺。
+取全账户收益 − 满仓持有 较大者。中性情景为双路径平均。这是窗口内寻优，不是样本外承诺。
+
+步长尺度：研究报告「ATR 提供尺度、费用提供下限」。候选步长不得超过本窗口 ATR% × k_max
+（默认 k_max=2.0，与 CandidateSpace.k_values 上限一致）；过窄且覆盖不了往返费用的
+由建格可行性（净循环收益）剔除。另优先有完成买卖循环的候选，避免下跌窗里靠超宽步长、
+低仓位少交易相对满仓基准虚增 Alpha。
 """
 from __future__ import annotations
 
@@ -10,7 +15,7 @@ from typing import Any, Optional
 import pandas as pd
 
 from backend.app.backtest.execution import ExecRules
-from backend.app.backtest.scenarios import buy_hold_final, run_neutral_heuristic
+from backend.app.backtest.scenarios import buy_hold_final, run_neutral_dual_path_average
 from backend.app.domain.config import AccountConfig, CostConfig, GridCandidate
 from backend.app.product.manual_step import build_manual_candidate
 from backend.app.product.metrics_ext import enrich_metrics_with_prices, product_return_metrics
@@ -18,17 +23,16 @@ from backend.app.research.indicators import atr_at_end
 
 
 # 对称步长搜索空间（百分比小数）。
-# 旧版最大只到 5%，日线下跌窗口里「窗口内 Alpha 最高」常落在 5% 边界上（被上限截断）。
-# 现扩展到 0.3%~20%：小步长 0.1 个百分点一档，大步长逐步放宽。
+# 绝对档位仍覆盖到 20%，真正参与选参的上限由「本窗口 ATR% × VOL_K_MAX」逐标的算出
+# （研究报告：ATR 提供尺度；CandidateSpace.k_values 上限为 2.0）。
+# 0.3%~5% 步距 0.1 个百分点；5.5%~20% 步距 0.5 个百分点。
 def _pct_grid() -> tuple[float, ...]:
     vals: list[float] = []
     x = 3  # 0.3%
     while x <= 50:  # 0.3% ~ 5.0%，步距 0.1%
         vals.append(x)
         x += 1
-    for x in range(55, 101, 5):  # 5.5% ~ 10%，步距 0.5%
-        vals.append(x)
-    for x in range(110, 201, 10):  # 11% ~ 20%，步距 1%
+    for x in range(55, 201, 5):  # 5.5% ~ 20%，步距 0.5%
         vals.append(x)
     return tuple(v / 1000 for v in vals)
 
@@ -36,6 +40,10 @@ def _pct_grid() -> tuple[float, ...]:
 DEFAULT_STEP_PCTS = _pct_grid()
 # 资金切分笔数；手册极端测算与配置单常出现 6 笔
 DEFAULT_SLICES = (4, 6, 8, 10)
+# 步长相对 ATR% 的倍数上限（与 CandidateSpace.k_values 最大值一致）
+VOL_K_MAX = 2.0
+# 兼容旧测试/调用：不再作为选参硬上限；保留常量指向「绝对搜索网格最大值」
+USABLE_STEP_MAX = max(DEFAULT_STEP_PCTS)
 # 旧首页粗档位：已停用（首页与详情页统一用 DEFAULT_STEP_PCTS × DEFAULT_SLICES），仅保留常量以免外部引用报错
 FAST_STEP_PCTS = (
     0.004, 0.006, 0.008, 0.010, 0.012, 0.015, 0.018, 0.020,
@@ -109,7 +117,7 @@ def _eval_alpha(
     costs: CostConfig,
 ) -> dict[str, Any]:
     rules = ExecRules(touch_fills=True, tick=account.tick_size)
-    state = run_neutral_heuristic(
+    state, meta = run_neutral_dual_path_average(
         bars,
         cand.lines,
         cand.n_down,
@@ -125,13 +133,14 @@ def _eval_alpha(
     prod = product_return_metrics(state, bh)
     prices = [float(x) for x in bars["close"].tolist()]
     prod = enrich_metrics_with_prices(prod, state, prices, account.budget, account.lot_size)
-    trades = len([f for f in state.fills if f.reason != "init"])
+    trades = int(round(float(meta.get("trade_count_avg") or 0)))
     return {
         "alpha": prod["alpha"],
         "product_metrics": prod,
         "state": state,
         "trade_count": trades,
         "completed_cycles": state.completed_cycles,
+        "neutral_meta": meta,
     }
 
 
@@ -146,14 +155,23 @@ def search_max_alpha(
     asymmetric: bool = False,
     current_price: Optional[float] = None,
     max_candidates: int = 5000,
+    atr: Optional[float] = None,
+    vol_k_max: float = VOL_K_MAX,
 ) -> dict[str, Any]:
-    """在 bars 窗口内网格寻优：对称步长 × 切分笔数，选 Alpha 最高可行解。"""
+    """在 bars 窗口内网格寻优：对称步长 × 切分笔数，选 Alpha 最高可行解。
+
+    步长约束（有依据，非固定百分比上限）：
+    - 上限 = vol_k_max × ATR%（默认 vol_k_max=2.0，对齐 CandidateSpace.k_values）；
+    - 下限由建格可行性保证：相邻格净循环收益须覆盖往返费用（含最低佣金安全边际）；
+    - 若存在至少完成 1 次买卖循环的候选，只在这些候选里取 Alpha 最高。
+    """
     work = bars.reset_index(drop=True)
     if len(work) < 5:
         return {"ok": False, "reason": "回测窗口过短"}
 
     step_pcts = tuple(step_pcts) if step_pcts is not None else DEFAULT_STEP_PCTS
     slices_list = tuple(slices_list) if slices_list is not None else DEFAULT_SLICES
+    k_max = float(vol_k_max) if vol_k_max and vol_k_max > 0 else VOL_K_MAX
 
     center_info = compute_band_center(work)
     if not center_info["ok"]:
@@ -161,14 +179,28 @@ def search_max_alpha(
     anchor = float(P0) if P0 is not None else float(center_info["center"])
     px_now = float(current_price) if current_price is not None else float(work.iloc[-1]["close"])
 
-    try:
-        atr = atr_at_end(work.iloc[:-1] if len(work) > 5 else work, min(20, max(2, len(work) // 3)))
-    except Exception:
-        atr = anchor * 0.02
+    atr_source = "provided"
+    if atr is not None and float(atr) > 0:
+        atr_val = float(atr)
+    else:
+        atr_source = "window_pre_last"
+        try:
+            atr_val = atr_at_end(
+                work.iloc[:-1] if len(work) > 5 else work,
+                min(20, max(2, len(work) // 3)),
+            )
+        except Exception:
+            atr_source = "fallback_2pct"
+            atr_val = anchor * 0.02
+    atr_pct = float(atr_val) / float(anchor) if anchor > 0 else 0.02
+    if atr_pct <= 0:
+        atr_pct = 0.02
+        atr_source = "fallback_2pct"
+    vol_step_max = k_max * atr_pct
 
     tried = 0
-    best: Optional[dict[str, Any]] = None
     rejected = 0
+    evaluated: list[dict[str, Any]] = []
 
     for n_slices in slices_list:
         for step in step_pcts:
@@ -179,7 +211,7 @@ def search_max_alpha(
             if asymmetric:
                 buy_d, sell_d, trend = asymmetric_deltas(step, current_price=px_now, center=anchor)
             cand = build_manual_candidate(
-                anchor, buy_d, sell_d, n_slices, account, costs, atr=atr
+                anchor, buy_d, sell_d, n_slices, account, costs, atr=atr_val
             )
             tried += 1
             if not cand.feasible:
@@ -190,23 +222,37 @@ def search_max_alpha(
             except Exception:
                 rejected += 1
                 continue
-            row = {
-                "candidate": cand,
-                "buy_delta": buy_d,
-                "sell_delta": sell_d,
-                "n_slices": n_slices,
-                "base_step": step,
-                "trend": trend,
-                "alpha": ev["alpha"],
-                "product_metrics": ev["product_metrics"],
-                "state": ev["state"],
-                "trade_count": ev["trade_count"],
-                "completed_cycles": ev["completed_cycles"],
-            }
-            if best is None or row["alpha"] > best["alpha"]:
-                best = row
+            evaluated.append(
+                {
+                    "candidate": cand,
+                    "buy_delta": buy_d,
+                    "sell_delta": sell_d,
+                    "n_slices": n_slices,
+                    "base_step": step,
+                    "trend": trend,
+                    "alpha": ev["alpha"],
+                    "product_metrics": ev["product_metrics"],
+                    "state": ev["state"],
+                    "trade_count": ev["trade_count"],
+                    "completed_cycles": ev["completed_cycles"],
+                }
+            )
         if tried >= max_candidates:
             break
+
+    # 按 ATR 尺度过滤：超过 k_max×ATR% 的档位不参与主选参。
+    usable = [r for r in evaluated if float(r["base_step"]) <= vol_step_max + 1e-12]
+    used_vol_fallback = False
+    if not usable:
+        # 极端情况（ATR 极小导致无档位）：退回全部可行候选，并披露
+        usable = list(evaluated)
+        used_vol_fallback = True
+    cycle_pool = [r for r in usable if int(r["completed_cycles"] or 0) >= 1]
+    pool = cycle_pool if cycle_pool else usable
+    preferred_completed_cycles = bool(cycle_pool)
+    best: Optional[dict[str, Any]] = None
+    if pool:
+        best = max(pool, key=lambda r: float(r["alpha"]))
 
     if best is None:
         return {
@@ -214,22 +260,41 @@ def search_max_alpha(
             "reason": f"无可行网格参数（尝试 {tried}，拒绝 {rejected}）",
             "band_center": center_info,
             "anchor_price": anchor,
+            "atr20": round(atr_val, 6),
+            "atr_pct": round(atr_pct, 6),
+            "vol_step_max": round(vol_step_max, 6),
         }
 
-    steps_sorted = sorted(set(float(x) for x in step_pcts))
+    # 对用户展示的搜索空间 = 绝对档位与 ATR 上限的交集
+    steps_in_grid = sorted(set(float(x) for x in step_pcts))
+    steps_sorted = [s for s in steps_in_grid if s <= vol_step_max + 1e-12]
+    if not steps_sorted:
+        steps_sorted = steps_in_grid
     best_step = float(best["base_step"])
     at_upper = best_step >= steps_sorted[-1] - 1e-12
     at_lower = best_step <= steps_sorted[0] + 1e-12
     boundary = "upper" if at_upper else ("lower" if at_lower else None)
+    selected_k = best_step / atr_pct if atr_pct > 0 else None
     boundary_note = None
     if boundary == "upper":
         boundary_note = (
-            f"寻优选中的步长 {best_step:.1%} 位于搜索空间上限 {steps_sorted[-1]:.1%}，可能仍被上限截断。"
+            f"选中的步长 {best_step:.1%} 已顶到本标的波动上限 "
+            f"{steps_sorted[-1]:.1%}（约 {k_max:g}×ATR {atr_pct:.2%}）。"
+            f"再宽的步长会超过近端日均波幅尺度，不像能随波动来回成交的网格。"
         )
     elif boundary == "lower":
         boundary_note = (
-            f"寻优选中的步长 {best_step:.1%} 位于搜索空间下限 {steps_sorted[0]:.1%}，可能仍被下限截断。"
+            f"选中的步长 {best_step:.1%} 位于搜索空间下限 {steps_sorted[0]:.1%}；"
+            f"更密的档位常因往返费用覆盖不足被可行性规则剔除。"
         )
+
+    step_rationale = (
+        f"步长按回测窗 ATR20（{atr_pct:.2%}）定尺度：搜索不超过 {k_max:g} 倍 ATR"
+        f"（上限 {vol_step_max:.1%}）；过窄且盖不住往返费用的档位不参与。"
+        f"本次选中 {best_step:.1%}，约合 {selected_k:.2f}×ATR。"
+        if selected_k is not None
+        else f"步长按本窗口 ATR20 定尺度，上限 {k_max:g}×ATR。"
+    )
 
     return {
         "ok": True,
@@ -241,15 +306,43 @@ def search_max_alpha(
             "step_max": steps_sorted[-1],
             "step_count": len(steps_sorted),
             "slices": list(slices_list),
+            "grid_step_min": steps_in_grid[0],
+            "grid_step_max": steps_in_grid[-1],
+            "vol_step_max": round(vol_step_max, 6),
+            "atr_pct": round(atr_pct, 6),
+            "vol_k_max": k_max,
         },
         "anchor_price": anchor,
-        "selection_rule": "max_alpha_in_window",
+        "atr20": round(atr_val, 6),
+        "atr_pct": round(atr_pct, 6),
+        "atr_source": atr_source,
+        "vol_step_max": round(vol_step_max, 6),
+        "selected_k": None if selected_k is None else round(float(selected_k), 4),
+        "step_rationale": step_rationale,
+        "selection_rule": "max_alpha_in_window_atr_scaled",
         "selection_note": (
-            "在回测窗口内按中性情景比较候选，选取超额 Alpha（全账户−满仓持有）最高的参数组合；"
-            "属于手册口径的在窗寻优，历史最优不代表未来。"
-            "注意：单边下跌窗口里，Alpha 最高往往对应较大步长、较少交易（网格接近「少卖少动、少亏」），"
-            "不一定是网格来回套利收益最高的组合；此处未额外加交易次数约束。"
+            "在回测窗口内按中性情景（O-H-L-C 与 O-L-H-C 双路径平均）比较候选。"
+            f"步长尺度取回测窗 ATR20 的最多 {k_max:g} 倍（研究报告：ATR 提供尺度；"
+            "费用提供下限，过窄且净循环收益不足的档位直接剔除）。"
+            "若存在至少完成 1 次买卖循环的候选，则只在这些候选里取 Alpha 较高者；"
+            "否则退回波动尺度内全部可行候选中的 Alpha 较高者。"
+            "属于窗口内寻优，历史表现不代表未来。"
         ),
+        "selection_constraints": {
+            "vol_k_max": k_max,
+            "vol_step_max": round(vol_step_max, 6),
+            "atr_pct": round(atr_pct, 6),
+            "atr_source": atr_source,
+            "step_max": steps_sorted[-1],
+            "prefer_completed_cycles": True,
+            "used_completed_cycle_pool": preferred_completed_cycles,
+            "used_vol_fallback": used_vol_fallback,
+            "completed_cycle_candidates": len(cycle_pool),
+            "usable_candidates": len(usable),
+            "evaluated_candidates": len(evaluated),
+            # 兼容旧字段名：不再表示固定 8% 上限
+            "usable_step_max": round(vol_step_max, 6),
+        },
         "asymmetric": asymmetric,
         "buy_delta": best["buy_delta"],
         "sell_delta": best["sell_delta"],

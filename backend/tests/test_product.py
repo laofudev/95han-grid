@@ -37,7 +37,7 @@ def test_product_window_ok():
     pm = r["product_metrics"]
     assert "roic" in pm and "alpha" in pm and "full_account_return" in pm
     assert pm["definitions"]["win_rate"]
-    assert r["selection_rule"] == "max_alpha_in_window"
+    assert r["selection_rule"] == "max_alpha_in_window_atr_scaled"
     assert r["band_center"]["ok"]
 
 
@@ -128,4 +128,4 @@ def test_alpha_search_beats_random_feasible():
         generate_candidates(hist, P0, _acc(), _costs(), CandidateSpace(), fixed_atr=atr)
     )
     assert robust is not None
-    assert best["selection_rule"] == "max_alpha_in_window"
+    assert best["selection_rule"] == "max_alpha_in_window_atr_scaled"

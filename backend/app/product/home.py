@@ -189,9 +189,11 @@ def run_home(
             "P0": result["deployed"]["P0"],
             "trade_count": result.get("trade_count"),
             "settlement": acc.settlement.value,
-            # 对照：首日开盘锚点独立选参（不影响主口径 alpha 与排序）
+            # 主口径=首日开盘；对照=中枢锚点
             "anchor_comparison": result.get("anchor_comparison"),
             "first_open_anchor_alpha": ((result.get("anchor_comparison") or {}).get("first_open_anchor") or {}).get("alpha"),
+            "center_anchor_alpha": ((result.get("anchor_comparison") or {}).get("center_anchor") or {}).get("alpha"),
+            "P0_kind": "first_bar_open",
         }
         ranking.append(row)
 
@@ -260,12 +262,14 @@ def run_home(
             "roic": "ROIC = 网格收益金额 / 实际投入资金",
             "benchmark": "基准 = 窗口首根收盘尽量满仓后持有不动",
             "win_rate": "胜率 = 网格累计收益高于满仓持有的（日/bar）占比",
-            "selection": "参数按窗口内超额 Alpha 最高选取（手册口径）",
+            "selection": "参数按窗口内首日开盘锚点、中性双路径平均下的超额 Alpha 较高者选取；步长不超过本窗口 ATR20 的 2 倍，过窄且盖不住往返费用的档位不参与",
             "ranking_order": "榜单分两段：整体收益为正的在前，整体收益为负的在后并标「减少亏损」；各段内按超额 Alpha 从高到低",
             "anchor_comparison": (
-                "超额 Alpha 主口径用中枢锚点（手册口径，窗口价格波动中枢，用了整个窗口的价格）；"
-                "「首日开盘锚点超额」是把网格锚点换成回测段第一根 K 线开盘价后，用同一搜索空间独立重新选参得到的超额 Alpha。"
-                "两者差距反映事后知道中枢带来的优势。榜单排序只按主口径。"
+                "超额 Alpha 主口径用首日开盘锚点（回测段第一根 K 线开盘价，窗口开始时已知，无前视）；"
+                "中性情景为 O-H-L-C 与 O-L-H-C 双路径平均；"
+                "步长按 ATR20×最多 2 倍定尺度（研究报告口径），费用定下限。"
+                "「中枢锚点超额」是把网格锚点换成窗口价格波动中枢后独立重新选参得到的参考超额；"
+                "中枢用了整个窗口的价格。榜单排序只按主口径（首日开盘）。"
             ),
         },
         "disclaimer": (

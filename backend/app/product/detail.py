@@ -288,6 +288,13 @@ def run_detail(
             bar_timestamps=[e["date"] for e in equity_series],
             bar_unit=bar_unit,
         )
+        npth = window.get("neutral_path") or {}
+        if delivery is not None and npth:
+            delivery = dict(delivery)
+            delivery["path_note"] = npth.get("note")
+            delivery["display_path"] = npth.get("display_path")
+            delivery["equity_avg"] = npth.get("equity_avg")
+            delivery["equity_display_path"] = npth.get("equity_olhc")
         sim = {
             "metrics": pm,
             "equity_series": equity_series,
@@ -452,8 +459,20 @@ def run_detail(
             "search_boundary": window.get("search_boundary"),
             "search_boundary_note": window.get("search_boundary_note"),
             "search_space": window.get("search_space"),
+            "step_rationale": window.get("step_rationale"),
+            "atr20": window.get("atr20"),
+            "atr_pct": window.get("atr_pct"),
+            "atr_source": window.get("atr_source"),
+            "vol_step_max": window.get("vol_step_max"),
+            "selected_k": window.get("selected_k"),
+            "selection_constraints": window.get("selection_constraints"),
             "initial_position": window.get("initial_position"),
             "anchor_comparison": window.get("anchor_comparison"),
+            "primary_anchor_kind": window.get("primary_anchor_kind"),
+            "neutral_path": window.get("neutral_path"),
+            # 对照腿（中枢）边界警告，便于详情页单独展示
+            "comparison_search_boundary": ((window.get("anchor_comparison") or {}).get("center_anchor") or {}).get("search_boundary"),
+            "comparison_search_boundary_note": ((window.get("anchor_comparison") or {}).get("center_anchor") or {}).get("search_boundary_note"),
         }
         if isinstance(window, dict)
         else None,

@@ -123,9 +123,9 @@ export function HomePage() {
           const row = rows[p.dataIndex]
           if (!row) return ''
           const tag = isLossReduced(row) ? '<br/><span style="color:#cbd5e1">减少亏损：比满仓持有亏得少，整体仍亏</span>' : ''
-          const fo = row.anchor_comparison?.first_open_anchor
-          const foLine = fo && fo.ok ? `<br/>首日开盘锚点超额 ${pct(fo.alpha)}` : ''
-          return `<b>${row.name}</b><br/>超额 Alpha（中枢锚点）${pct(row.alpha)}${foLine}<br/>网格 ${pct(row.full_account_return)} · 基准 ${pct(row.benchmark_return)}${tag}`
+          const c = row.anchor_comparison?.center_anchor
+          const cLine = c && c.ok ? `<br/>中枢锚点超额（参考） ${pct(c.alpha)}` : ''
+          return `<b>${row.name}</b><br/>超额 Alpha（首日开盘主口径）${pct(row.alpha)}${cLine}<br/>网格 ${pct(row.full_account_return)} · 基准 ${pct(row.benchmark_return)}${tag}`
         },
       },
       xAxis: {
@@ -273,7 +273,7 @@ export function HomePage() {
         {ranking.length > 0 && (
           <p className="px-1 mt-2 text-[11px] text-stone-400 leading-relaxed">
             {data?.metric_definitions?.anchor_comparison ||
-              '超额 Alpha 主口径用中枢锚点（手册口径，用了整个窗口的价格）；「首日开盘锚点超额」把网格锚点换成回测段第一根 K 线开盘价后独立重新选参。两者差距反映事后知道中枢带来的优势。榜单排序只按主口径。'}
+              '超额 Alpha 主口径用首日开盘锚点（无前视）；中性为双路径平均；步长按 ATR×最多 2 倍定尺度。「中枢锚点超额」为参考对照。榜单排序只按主口径。'}
           </p>
         )}
 
@@ -285,7 +285,7 @@ export function HomePage() {
               const prev = i > 0 ? ranking[i - 1] : null
               const showSep = loss && (!prev || !isLossReduced(prev))
               const rank = r.rank_in_tier ?? i + 1
-              const fo = r.anchor_comparison?.first_open_anchor
+              const center = r.anchor_comparison?.center_anchor
               const gap = r.anchor_comparison?.alpha_gap_center_minus_first_open
               return (
                 <Fragment key={`m-${r.thscode}`}>
@@ -333,13 +333,13 @@ export function HomePage() {
                     </div>
                     <div className="mt-2 grid grid-cols-2 gap-2">
                       <div className="rounded-lg bg-orange-50/60 px-2 py-1.5">
-                        <div className="text-[11px] text-stone-500">超额 Alpha（中枢锚点）</div>
+                        <div className="text-[11px] text-stone-500">超额 Alpha（首日开盘）</div>
                         <div className={`text-[17px] font-extrabold ${loss ? 'text-stone-500' : r.alpha >= 0 ? 'text-orange-600' : 'text-stone-400'}`}>{pct(r.alpha)}</div>
                       </div>
                       <div className="rounded-lg bg-stone-50 px-2 py-1.5">
-                        <div className="text-[11px] text-stone-500">首日开盘锚点超额</div>
-                        <div className="text-[17px] font-bold text-stone-700">{fo && fo.ok ? pct(fo.alpha) : '—'}</div>
-                        {fo && fo.ok && gap != null && (
+                        <div className="text-[11px] text-stone-500">中枢锚点超额（参考）</div>
+                        <div className="text-[17px] font-bold text-stone-700">{center && center.ok ? pct(center.alpha) : '—'}</div>
+                        {center && center.ok && gap != null && (
                           <div className="text-[10px] text-stone-400 whitespace-nowrap">
                             差 {gap >= 0 ? '+' : ''}
                             {(gap * 100).toFixed(2)} 个百分点
@@ -380,11 +380,11 @@ export function HomePage() {
                 <th>ETF</th>
                 <th>
                   超额 Alpha
-                  <div className="text-[10px] font-normal text-stone-400">中枢锚点 · 手册口径</div>
+                  <div className="text-[10px] font-normal text-stone-400">首日开盘 · 主口径</div>
                 </th>
                 <th>
-                  首日开盘锚点超额
-                  <div className="text-[10px] font-normal text-stone-400">对照 · 首根 K 线开盘价</div>
+                  中枢锚点超额
+                  <div className="text-[10px] font-normal text-stone-400">参考 · 有前视</div>
                 </th>
                 <th>网格</th>
                 <th>基准</th>
@@ -430,15 +430,15 @@ export function HomePage() {
                       </td>
                       <td className={`font-bold ${loss ? 'text-stone-500' : r.alpha >= 0 ? 'text-orange-600' : 'text-stone-400'}`}>{pct(r.alpha)}</td>
                       {(() => {
-                        const fo = r.anchor_comparison?.first_open_anchor
-                        if (!fo || !fo.ok) return <td className="text-stone-400">—</td>
+                        const center = r.anchor_comparison?.center_anchor
+                        if (!center || !center.ok) return <td className="text-stone-400">—</td>
                         const gap = r.anchor_comparison?.alpha_gap_center_minus_first_open
                         return (
                           <td
                             className="text-stone-700"
-                            title={`首日开盘锚点 ${fo.anchor_price ?? '—'}（${fo.anchor_date ?? ''}）· 买 ${stepPct(fo.buy_delta)} / 卖 ${stepPct(fo.sell_delta)} · 切分 ${fo.fund_slices ?? '—'} 笔`}
+                            title={`中枢锚点 ${center.anchor_price ?? '—'}· 买 ${stepPct(center.buy_delta)} / 卖 ${stepPct(center.sell_delta)} · 切分 ${center.fund_slices ?? '—'} 笔${center.search_boundary_note ? ' · ' + center.search_boundary_note : ''}`}
                           >
-                            <div className="font-semibold">{pct(fo.alpha)}</div>
+                            <div className="font-semibold">{pct(center.alpha)}</div>
                             {gap != null && (
                               <div className="text-[10px] text-stone-400 whitespace-nowrap">
                                 差 {gap >= 0 ? '+' : ''}

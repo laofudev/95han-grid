@@ -1,4 +1,8 @@
-"""三情景：保守 / 中性 / 乐观。"""
+"""三情景：保守 / 中性 / 乐观。
+
+中性口径：触价规则下 O-H-L-C 与 O-L-H-C 两条日内路径的权益等指标取平均，
+不再使用「收盘方向启发式」（永远先走对网格有利的一段）。
+"""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -16,7 +20,7 @@ from backend.app.backtest.metrics import (
     path_disagreement_ratio,
 )
 from backend.app.domain.config import AccountConfig, CostConfig, GridCandidate, ScenarioMetrics
-from backend.app.domain.types import AccountState
+from backend.app.domain.types import AccountState, DailyEquity
 
 
 def run_three_scenarios(
@@ -53,13 +57,32 @@ def run_three_scenarios(
         "O-L-H-C", pierce, "conservative",
     )
 
-    # 中性：启发式路径 + 触价
-    # 逐 bar 路径不同，需要按日切换——简化为：若整体收涨趋势用 OLHC，否则 OHLC
-    # 报告要求：若 C≥O 用 O→L→H→C，否则 O→H→L→C —— 这是逐 bar 的。
-    # 实现逐 bar 混合路径回测：
-    neutral = run_neutral_heuristic(
-        bars, lines, n_down, n_up, q, P0, costs, account, eid, touch
-    )
+    # 中性：复用上面两条触价完整路径取平均（降偏乐观）；交割明细另用 O-L-H-C
+    neutral = average_account_states(s_ohlc, s_olhc)
+
+    def _eq(st: AccountState) -> float:
+        return st.daily[-1].equity if st.daily else st.initial_equity
+
+    def _trades(st: AccountState) -> int:
+        return len([f for f in st.fills if f.reason != "init"])
+
+    neutral_meta = {
+        "method": "dual_path_average",
+        "paths": ["O-H-L-C", "O-L-H-C"],
+        "display_path": "O-L-H-C",
+        "equity_ohlc": round(_eq(s_ohlc), 2),
+        "equity_olhc": round(_eq(s_olhc), 2),
+        "equity_avg": round(_eq(neutral), 2),
+        "trade_count_ohlc": _trades(s_ohlc),
+        "trade_count_olhc": _trades(s_olhc),
+        "trade_count_avg": (_trades(s_ohlc) + _trades(s_olhc)) / 2.0,
+        "completed_cycles_avg": neutral.completed_cycles,
+        "note": (
+            "中性收益按 O-H-L-C 与 O-L-H-C 双路径平均；"
+            "交割单与图上买卖点按 O-L-H-C 单路径展开，"
+            "单路径期末权益不必与双路径平均逐笔对平。"
+        ),
+    }
 
     eq_ohlc = s_ohlc.daily[-1].equity if s_ohlc.daily else account.budget
     eq_olhc = s_olhc.daily[-1].equity if s_olhc.daily else account.budget
@@ -89,6 +112,7 @@ def run_three_scenarios(
     states = {
         "conservative": conservative_state,
         "neutral": neutral,
+        "neutral_display": s_olhc,  # 交割单/买卖点用的单路径；不参与情景指标
         "optimistic": optimistic_state,
     }
     metrics = {
@@ -96,13 +120,96 @@ def run_three_scenarios(
             conservative_state, "conservative", conservative_label, bh, static, amb
         ),
         "neutral": compute_scenario_metrics(
-            neutral, "neutral", "收盘方向启发式", bh, static, amb
+            neutral, "neutral", "双路径平均(O-H-L-C与O-L-H-C)", bh, static, amb
         ),
         "optimistic": compute_scenario_metrics(
             optimistic_state, "optimistic", optimistic_label, bh, static, amb
         ),
     }
+    amb_detail["neutral_dual_path"] = neutral_meta
     return states, metrics, amb, amb_detail
+
+
+def average_account_states(a: AccountState, b: AccountState) -> AccountState:
+    """逐日权益 / 现金 / 持仓等取算术平均，用于中性口径指标与权益曲线。
+
+    不含成交明细（fills 置空）：交割单需对应一条具体路径，由调用方另取 display_state。
+    """
+    n = min(len(a.daily), len(b.daily))
+    daily: list[DailyEquity] = []
+    for i in range(n):
+        da, db = a.daily[i], b.daily[i]
+        daily.append(
+            DailyEquity(
+                trading_date=da.trading_date,
+                cash=(da.cash + db.cash) / 2.0,
+                quantity=int(round((da.quantity + db.quantity) / 2.0)),
+                mark_price=da.mark_price,
+                equity=(da.equity + db.equity) / 2.0,
+                realized_pnl=(da.realized_pnl + db.realized_pnl) / 2.0,
+                unrealized_pnl=(da.unrealized_pnl + db.unrealized_pnl) / 2.0,
+                fees_cum=(da.fees_cum + db.fees_cum) / 2.0,
+                inventory_lots=int(round((da.inventory_lots + db.inventory_lots) / 2.0)),
+                out_of_band=bool(da.out_of_band or db.out_of_band),
+            )
+        )
+    return AccountState(
+        cash=(a.cash + b.cash) / 2.0,
+        lots=[],
+        fills=[],
+        daily=daily,
+        fees_cum=(a.fees_cum + b.fees_cum) / 2.0,
+        realized_pnl=(a.realized_pnl + b.realized_pnl) / 2.0,
+        completed_cycles=int(round((a.completed_cycles + b.completed_cycles) / 2.0)),
+        days_out_of_band=int(round((a.days_out_of_band + b.days_out_of_band) / 2.0)),
+        initial_equity=a.initial_equity,
+        initial_inventory_qty=a.initial_inventory_qty,
+        initial_cash_after_setup=a.initial_cash_after_setup,
+    )
+
+
+def run_neutral_dual_path_average(
+    bars, lines, n_down, n_up, q, P0, costs, account, episode_id, rules
+) -> tuple[AccountState, dict]:
+    """中性：O-H-L-C 与 O-L-H-C 两条触价路径的平均状态 + 元数据。
+
+    返回的 AccountState 用于 Alpha / 权益曲线；meta['display_state'] 为 O-L-H-C，
+    供交割单与买卖点展示（单路径明细）。
+    """
+    s_ohlc = run_path_backtest(
+        bars, lines, n_down, n_up, q, P0, costs, account, episode_id + "_n_ohlc",
+        "O-H-L-C", rules, "neutral",
+    )
+    s_olhc = run_path_backtest(
+        bars, lines, n_down, n_up, q, P0, costs, account, episode_id + "_n_olhc",
+        "O-L-H-C", rules, "neutral",
+    )
+    avg = average_account_states(s_ohlc, s_olhc)
+    def _eq(st: AccountState) -> float:
+        return st.daily[-1].equity if st.daily else st.initial_equity
+    def _trades(st: AccountState) -> int:
+        return len([f for f in st.fills if f.reason != "init"])
+    meta = {
+        "method": "dual_path_average",
+        "paths": ["O-H-L-C", "O-L-H-C"],
+        "display_path": "O-L-H-C",
+        "equity_ohlc": round(_eq(s_ohlc), 2),
+        "equity_olhc": round(_eq(s_olhc), 2),
+        "equity_avg": round(_eq(avg), 2),
+        "trade_count_ohlc": _trades(s_ohlc),
+        "trade_count_olhc": _trades(s_olhc),
+        "trade_count_avg": (_trades(s_ohlc) + _trades(s_olhc)) / 2.0,
+        "completed_cycles_avg": avg.completed_cycles,
+        "note": (
+            "中性收益按 O-H-L-C 与 O-L-H-C 双路径平均；"
+            "交割单与图上买卖点按 O-L-H-C 单路径展开，"
+            "单路径期末权益不必与双路径平均逐笔对平。"
+        ),
+        "display_state": s_olhc,
+        "state_ohlc": s_ohlc,
+        "state_olhc": s_olhc,
+    }
+    return avg, meta
 
 
 def run_neutral_heuristic(

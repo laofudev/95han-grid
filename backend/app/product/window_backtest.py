@@ -1,6 +1,8 @@
-"""固定窗口产品回测：按窗口内超额 Alpha 最高选参，波段基准价取波动中枢。
+"""固定窗口产品回测：按窗口内超额 Alpha 最高选参，波段基准价取首日开盘。
 
-对齐手册：「量化算法自动回测，找出超额收益最高的网格参数组合」。
+主口径锚点 = 回测段第一根 K 线开盘价（窗口开始时已知，无前视）。
+中枢锚点（成交额加权，用了整个窗口价格）仅作对照参考。
+中性情景 = O-H-L-C 与 O-L-H-C 双路径平均。
 同一套参数供配置单 / 收益模拟 / 交割单 / 手动对比使用。
 """
 from __future__ import annotations
@@ -79,10 +81,21 @@ def run_product_window(
         hist_note = f"日线最近 {use_days} 根"
 
     current_price = float(test.iloc[-1]["close"])
+    fo_anchor = first_bar_open(test)
+    if fo_anchor is None:
+        return {
+            "ok": False,
+            "reason": "回测段首根 K 线无有效开盘价，无法用首日开盘锚点选参",
+            "test_start": str(pd.Timestamp(test.iloc[0]["date"]).date()) if len(test) else None,
+            "test_end": str(pd.Timestamp(test.iloc[-1]["date"]).date()) if len(test) else None,
+        }
+    # 步长尺度用回测窗自身 ATR（search 内用窗内、末根之前的 K 线估计），
+    # 与本窗波动相称；不用窗前预热 ATR——预热波段常更大，会把上限放得过宽。
     search = search_max_alpha(
         test,
         account,
         costs,
+        P0=fo_anchor,
         asymmetric=asymmetric,
         current_price=current_price,
     )
@@ -104,6 +117,8 @@ def run_product_window(
         test, deployed, costs, account, compute_ambiguity=False
     )
     neutral_state = states["neutral"]
+    neutral_meta = (amb_detail or {}).get("neutral_dual_path") or {}
+    display_state = states.get("neutral_display") or neutral_state
     bh = metrics["neutral"].buy_hold_final
     prod = product_return_metrics(neutral_state, bh)
     prices = [float(x) for x in test["close"].tolist()]
@@ -135,7 +150,7 @@ def run_product_window(
 
     fills = []
     init_fill_info = None
-    for f in neutral_state.fills:
+    for f in display_state.fills:
         td = f.trading_date
         if f.reason == "init":
             # 初始底仓：按窗口首根 K 线开盘价成交；日期格式与其它成交一致
@@ -171,8 +186,7 @@ def run_product_window(
     test_start = equity_series[0]["date"][:10] if equity_series else str(pd.Timestamp(test.iloc[0]["date"]).date())
     test_end = equity_series[-1]["date"][:10] if equity_series else str(pd.Timestamp(test.iloc[-1]["date"]).date())
 
-    # 对照：首日开盘锚点。主口径（上面的 search）不变；这里只换锚点 P0 = 回测段第一根 K 线开盘价，
-    # 用同一搜索空间、同一选参规则独立再跑一次 search_max_alpha。
+    # 对照：中枢锚点。主口径已是首日开盘；这里用窗口价格波动中枢独立再搜一次作参考。
     anchor_comparison = build_anchor_comparison(
         test,
         account,
@@ -201,6 +215,13 @@ def run_product_window(
         "search_boundary": search.get("search_boundary"),
         "search_boundary_note": search.get("search_boundary_note"),
         "search_space": search.get("search_space"),
+        "step_rationale": search.get("step_rationale"),
+        "atr20": search.get("atr20"),
+        "atr_pct": search.get("atr_pct"),
+        "atr_source": search.get("atr_source"),
+        "vol_step_max": search.get("vol_step_max"),
+        "selected_k": search.get("selected_k"),
+        "selection_constraints": search.get("selection_constraints"),
         "asymmetric": asymmetric,
         "buy_delta": search["buy_delta"],
         "sell_delta": search["sell_delta"],
@@ -218,7 +239,7 @@ def run_product_window(
             "n_slices": search["n_slices"],
             "P0": deployed.P0,
             "anchor_date": test_start,
-            "rule": "max_alpha_in_window",
+            "rule": search["selection_rule"],
         },
         "redeploy_note": None,
         "product_metrics": prod,
@@ -236,13 +257,24 @@ def run_product_window(
             "held_slots": int(init_fill_info["qty"] // deployed.quantity_per_grid) if init_fill_info and deployed.quantity_per_grid else 0,
             "note": (
                 "初始底仓在回测窗第一根 K 线开盘时按开盘价买入；底仓槽位 = 卖出目标线高于该开盘价的槽位"
-                "（开盘价上方挂卖单所需的底仓）。波段基准价（网格线锚点）仍为窗口价格波动中枢。"
+                "（开盘价上方挂卖单所需的底仓）。波段基准价（网格线锚点）同为首日开盘价。"
             ),
         },
         "search_stats": search.get("search_stats"),
         "anchor_comparison": anchor_comparison,
+        "primary_anchor_kind": "first_bar_open",
+        "neutral_path": {
+            "method": neutral_meta.get("method"),
+            "paths": neutral_meta.get("paths"),
+            "display_path": neutral_meta.get("display_path"),
+            "equity_ohlc": neutral_meta.get("equity_ohlc"),
+            "equity_olhc": neutral_meta.get("equity_olhc"),
+            "equity_avg": neutral_meta.get("equity_avg"),
+            "note": neutral_meta.get("note"),
+        },
         "candidate": deployed,
-        "state": neutral_state,
+        "state": display_state,  # 交割单 / 买卖点用单路径；指标已按双路径平均写入 product_metrics
+        "state_metrics": neutral_state,
     }
 
 
@@ -276,10 +308,10 @@ def _cand_brief(
 
 
 ANCHOR_COMPARISON_NOTE = (
-    "中枢锚点是手册口径（「波段基准价 基于回测的价格波动中枢」），用了整个回测窗口的价格，"
-    "窗口开始时并不知道这个中枢；首日开盘锚点只用窗口开始时的价格（回测段第一根 K 线开盘价）。"
-    "两者超额 Alpha 的差距反映事后知道中枢带来的优势。"
-    "主口径选参与榜单排序仍按中枢锚点，对照不改变主结果。以上均为历史回测，不代表未来。"
+    "主口径用首日开盘锚点：回测段第一根 K 线开盘价，窗口开始时已知，无前视；"
+    "选参、配置单、榜单排序都按这一锚点。"
+    "中枢锚点（成交额加权收盘均价）用了整个回测窗口的价格，窗口开始时并不知道，仅作参考对照。"
+    "两者超额 Alpha 的差距反映事后知道中枢带来的差异。以上均为历史回测，不代表未来。"
 )
 
 
@@ -298,7 +330,8 @@ def first_bar_open(test: pd.DataFrame) -> Optional[float]:
 
 
 def _side(label: str, kind: str, anchor_price: Optional[float], *, ok: bool, alpha=None,
-          buy_delta=None, sell_delta=None, n_slices=None, reason=None, anchor_date=None) -> dict[str, Any]:
+          buy_delta=None, sell_delta=None, n_slices=None, reason=None, anchor_date=None,
+          search_boundary=None, search_boundary_note=None, is_primary: bool = False) -> dict[str, Any]:
     return {
         "ok": ok,
         "label": label,
@@ -310,6 +343,9 @@ def _side(label: str, kind: str, anchor_price: Optional[float], *, ok: bool, alp
         "sell_delta": None if sell_delta is None else float(sell_delta),
         "fund_slices": None if n_slices is None else int(n_slices),
         "reason": reason,
+        "search_boundary": search_boundary,
+        "search_boundary_note": search_boundary_note,
+        "is_primary": bool(is_primary),
     }
 
 
@@ -324,53 +360,78 @@ def build_anchor_comparison(
     current_price: Optional[float] = None,
     first_bar_label: Optional[str] = None,
 ) -> dict[str, Any]:
-    """中枢锚点（主口径，原样取主搜索结果） vs 首日开盘锚点（独立再搜一次）的对照。"""
-    center_side = _side(
-        "中枢锚点（手册口径）",
-        "window_band_center",
-        main_search.get("anchor_price"),
+    """首日开盘锚点（主口径） vs 中枢锚点（对照，独立再搜一次）。"""
+    fo = first_bar_open(test)
+    fo_side = _side(
+        "首日开盘锚点（主口径）",
+        "first_bar_open",
+        main_search.get("anchor_price") if fo is not None else None,
         ok=True,
         alpha=main_alpha,
         buy_delta=main_search.get("buy_delta"),
         sell_delta=main_search.get("sell_delta"),
         n_slices=main_search.get("n_slices"),
+        anchor_date=first_bar_label,
+        search_boundary=main_search.get("search_boundary"),
+        search_boundary_note=main_search.get("search_boundary_note"),
+        is_primary=True,
     )
-    fo = first_bar_open(test)
-    if fo is None:
-        fo_side = _side("首日开盘锚点", "first_bar_open", None, ok=False, reason="回测段首根 K 线无有效开盘价",
-                        anchor_date=first_bar_label)
+
+    center_info = main_search.get("band_center") or {}
+    center_px = center_info.get("center")
+    if center_px is None:
+        center_side = _side(
+            "中枢锚点（参考）",
+            "window_band_center",
+            None,
+            ok=False,
+            reason="无法估计波段中枢",
+            is_primary=False,
+        )
     else:
         try:
+            # 与主口径共用同一 ATR 尺度，避免对照腿因 ATR 估计不同而不可比
+            cmp_atr = main_search.get("atr20")
             cmp_search = search_max_alpha(
                 test,
                 account,
                 costs,
-                P0=fo,
+                P0=float(center_px),
                 asymmetric=asymmetric,
                 current_price=current_price,
+                atr=float(cmp_atr) if cmp_atr else None,
             )
         except Exception as e:  # noqa: BLE001
             cmp_search = {"ok": False, "reason": f"对照搜索异常：{type(e).__name__}"}
         if cmp_search.get("ok"):
-            fo_side = _side(
-                "首日开盘锚点",
-                "first_bar_open",
-                fo,
+            center_side = _side(
+                "中枢锚点（参考）",
+                "window_band_center",
+                float(center_px),
                 ok=True,
                 alpha=cmp_search["alpha"],
                 buy_delta=cmp_search.get("buy_delta"),
                 sell_delta=cmp_search.get("sell_delta"),
                 n_slices=cmp_search.get("n_slices"),
-                anchor_date=first_bar_label,
+                search_boundary=cmp_search.get("search_boundary"),
+                search_boundary_note=cmp_search.get("search_boundary_note"),
+                is_primary=False,
             )
         else:
-            fo_side = _side("首日开盘锚点", "first_bar_open", fo, ok=False, reason=cmp_search.get("reason"),
-                            anchor_date=first_bar_label)
+            center_side = _side(
+                "中枢锚点（参考）",
+                "window_band_center",
+                float(center_px),
+                ok=False,
+                reason=cmp_search.get("reason"),
+                is_primary=False,
+            )
 
     gap = None
     if center_side["alpha"] is not None and fo_side["alpha"] is not None:
         gap = round(float(center_side["alpha"]) - float(fo_side["alpha"]), 6)
     return {
+        "primary_anchor_kind": "first_bar_open",
         "center_anchor": center_side,
         "first_open_anchor": fo_side,
         "alpha_gap_center_minus_first_open": gap,

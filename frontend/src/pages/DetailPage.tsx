@@ -482,14 +482,28 @@ export function DetailPage() {
                 {suit?.framing && <p className="text-[11px] text-stone-400 mt-1.5 leading-relaxed">{suit.framing}</p>}
                 <div className="mt-2 text-[11px] text-stone-500">
                   {data.mode_label}
-                  {data.window_meta?.selection_rule ? ' · 选参：窗口内超额 Alpha 最高' : ''}
+                  {data.window_meta?.selection_rule ? ' · 选参：窗口内超额 Alpha 较高（ATR 定步长尺度）' : ''}
                   {data.settlement ? ` · 交收 ${data.settlement}` : ''}
                   {data.window_meta?.search_space
                     ? ` · 步长搜索 ${(data.window_meta.search_space.step_min * 100).toFixed(1)}%~${(data.window_meta.search_space.step_max * 100).toFixed(1)}%`
                     : ''}
+                  {data.window_meta?.atr_pct != null
+                    ? ` · ATR20 ${(Number(data.window_meta.atr_pct) * 100).toFixed(2)}%`
+                    : ''}
+                  {data.window_meta?.selected_k != null
+                    ? ` · 约 ${Number(data.window_meta.selected_k).toFixed(2)}×ATR`
+                    : ''}
                 </div>
+                {data.window_meta?.step_rationale && (
+                  <p className="text-[11px] text-stone-500 mt-1 leading-relaxed">{data.window_meta.step_rationale}</p>
+                )}
                 {data.window_meta?.search_boundary_note && (
                   <p className="text-[11px] text-amber-700 mt-1 leading-relaxed">{data.window_meta.search_boundary_note}</p>
+                )}
+                {data.window_meta?.comparison_search_boundary_note && (
+                  <p className="text-[11px] text-amber-700 mt-1 leading-relaxed">
+                    中枢对照：{data.window_meta.comparison_search_boundary_note}
+                  </p>
                 )}
               </div>
             </div>
@@ -642,15 +656,15 @@ export function DetailPage() {
                 <SheetRow k="涨跌类型" v={cs.price_type} />
                 <SheetRow
                   k="波段基准价"
-                  v={`${cs.anchor_price}（回测窗 ${cs.anchor_label ?? cs.anchor_date} 的价格波动中枢）`}
+                  v={`${cs.anchor_price}（回测窗首根 K 线 ${cs.anchor_date ?? ''} 开盘价）`}
                 />
-                {anchorCmp?.first_open_anchor && (
+                {anchorCmp?.center_anchor && (
                   <SheetRow
-                    k="首日开盘锚点"
+                    k="中枢锚点（参考）"
                     v={
-                      anchorCmp.first_open_anchor.ok
-                        ? `锚点 ${anchorCmp.first_open_anchor.anchor_price}（回测段首根 K 线 ${anchorCmp.first_open_anchor.anchor_date ?? ''} 开盘价）· 超额 Alpha ${pct(anchorCmp.first_open_anchor.alpha)} · 买入 ${stepPct(anchorCmp.first_open_anchor.buy_delta)} / 卖出 ${stepPct(anchorCmp.first_open_anchor.sell_delta)} · 切分 ${anchorCmp.first_open_anchor.fund_slices ?? '—'} 笔（仅对照，配置单仍按中枢锚点）`
-                        : `对照不可用：${anchorCmp.first_open_anchor.reason || '—'}`
+                      anchorCmp.center_anchor.ok
+                        ? `锚点 ${anchorCmp.center_anchor.anchor_price}（整个回测窗价格波动中枢，有前视）· 超额 Alpha ${pct(anchorCmp.center_anchor.alpha)} · 买入 ${stepPct(anchorCmp.center_anchor.buy_delta)} / 卖出 ${stepPct(anchorCmp.center_anchor.sell_delta)} · 切分 ${anchorCmp.center_anchor.fund_slices ?? '—'} 笔${anchorCmp.center_anchor.search_boundary_note ? ' · ' + anchorCmp.center_anchor.search_boundary_note : ''}`
+                        : `对照不可用：${anchorCmp.center_anchor.reason || '—'}`
                     }
                   />
                 )}
@@ -843,6 +857,14 @@ export function DetailPage() {
                 />
               </div>
             )}
+            {data.delivery?.path_note && (
+              <p className="mt-2 text-[11px] text-amber-800 bg-amber-50 border border-amber-100 rounded-lg px-3 py-2 leading-relaxed">
+                {data.delivery.path_note}
+                {data.delivery.equity_avg != null && data.delivery.equity_display_path != null
+                  ? ` 双路径平均期末权益约 ${Number(data.delivery.equity_avg).toLocaleString()} 元；本表路径约 ${Number(data.delivery.equity_display_path).toLocaleString()} 元。`
+                  : ''}
+              </p>
+            )}
             {!!data.delivery?.rows?.length && (
               <div className="mt-2 text-[12px] text-stone-500" data-testid="delivery-count">
                 共 {data.delivery.rows.length} 笔成交（含初始底仓），下表显示全部
@@ -996,7 +1018,7 @@ function stepPct(v: number | null | undefined) {
   return `${(v * 100).toFixed(1)}%`
 }
 
-/** 中枢锚点（主口径） vs 首日开盘锚点（对照）并排 */
+/** 首日开盘锚点（主口径） vs 中枢锚点（参考）并排 */
 function AnchorComparison({ cmp }: { cmp: any }) {
   const c = cmp?.center_anchor
   const f = cmp?.first_open_anchor
@@ -1004,9 +1026,9 @@ function AnchorComparison({ cmp }: { cmp: any }) {
   const cell = (side: any, main: boolean) => (
     <div className={`rounded-2xl border p-3.5 ${main ? 'border-orange-100 bg-gradient-to-b from-orange-50 to-white' : 'border-stone-200 bg-stone-50/60'}`}>
       <div className="flex items-center justify-between gap-2">
-        <div className={`text-[13px] font-bold ${main ? 'text-orange-700' : 'text-stone-700'}`}>{side?.label || (main ? '中枢锚点（手册口径）' : '首日开盘锚点')}</div>
+        <div className={`text-[13px] font-bold ${main ? 'text-orange-700' : 'text-stone-700'}`}>{side?.label || (main ? '首日开盘锚点（主口径）' : '中枢锚点（参考）')}</div>
         <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-semibold ${main ? 'bg-orange-100 text-orange-700' : 'bg-stone-200 text-stone-600'}`}>
-          {main ? '主口径' : '对照'}
+          {main ? '主口径' : '参考'}
         </span>
       </div>
       {side?.ok ? (
@@ -1014,10 +1036,20 @@ function AnchorComparison({ cmp }: { cmp: any }) {
           <div className="text-[11px] text-stone-500 mt-2">超额 Alpha</div>
           <div className={`text-[26px] font-black tracking-tight ${main ? 'text-orange-600' : 'text-stone-800'}`}>{pct(side.alpha)}</div>
           <div className="mt-2 text-[12px] text-stone-600 leading-relaxed">
-            {main ? '中枢' : '锚点'} {side.anchor_price ?? '—'}
-            {side.anchor_date ? `（回测段首根 K 线 ${side.anchor_date} 开盘价）` : main ? '（整个回测窗的价格波动中枢）' : ''}
+            锚点 {side.anchor_price ?? '—'}
+            {main
+              ? side.anchor_date
+                ? `（回测段首根 K 线 ${side.anchor_date} 开盘价）`
+                : '（首日开盘）'
+              : '（整个回测窗的价格波动中枢，有前视）'}
             <br />
             买入 {stepPct(side.buy_delta)} · 卖出 {stepPct(side.sell_delta)} · 切分 {side.fund_slices ?? '—'} 笔
+            {side.search_boundary_note ? (
+              <>
+                <br />
+                <span className="text-amber-700">{side.search_boundary_note}</span>
+              </>
+            ) : null}
           </div>
         </>
       ) : (
@@ -1028,7 +1060,7 @@ function AnchorComparison({ cmp }: { cmp: any }) {
   return (
     <div className="mt-4 pt-3 border-t border-stone-100">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-[14px] font-bold text-stone-800">锚点对照：中枢锚点 vs 首日开盘锚点</div>
+        <div className="text-[14px] font-bold text-stone-800">锚点对照：首日开盘（主） vs 中枢（参考）</div>
         {gap != null && (
           <span className="text-[12px] text-stone-500">
             中枢 − 首日开盘 = {gap >= 0 ? '+' : ''}
@@ -1037,8 +1069,8 @@ function AnchorComparison({ cmp }: { cmp: any }) {
         )}
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-2.5">
-        {cell(c, true)}
-        {cell(f, false)}
+        {cell(f, true)}
+        {cell(c, false)}
       </div>
       {cmp?.note && <p className="text-[11px] text-stone-400 mt-2 leading-relaxed">{cmp.note}</p>}
     </div>
