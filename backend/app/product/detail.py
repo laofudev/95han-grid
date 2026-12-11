@@ -15,6 +15,7 @@ from backend.app.product.alpha_search import buffer_pct_for_window
 from backend.app.product.chip_center import estimate_chip_center
 from backend.app.product.config_sheet import build_config_sheet
 from backend.app.product.delivery import build_delivery_sheet
+from backend.app.product.grid_profit import build_grid_profit
 from backend.app.product.extreme import extreme_scenarios
 from backend.app.product.manual_step import compare_manual_step
 from backend.app.product.settlement_infer import infer_settlement
@@ -243,6 +244,7 @@ def run_detail(
     config_sheet = None
     extreme = None
     delivery = None
+    grid_profit = None
     sim = None
     backtest_blurb = None
     manual = None
@@ -327,6 +329,8 @@ def run_detail(
             config_sheet["user_current_holdings"] = int(current_holdings)
             if current_holdings > 0:
                 config_sheet["suggested_initial_inventory"] = int(current_holdings)
+
+        grid_profit = build_grid_profit(cand, state, costs, buy_delta=bd, sell_delta=sd)
 
         extreme = extreme_scenarios(cand, budget=account.budget, costs=costs)
         extreme["assumption"] = "以当前预算、约 50% 底仓设计、资金切分约 6 笔为参照的理论路径"
@@ -429,6 +433,7 @@ def run_detail(
         "simulation": sim,
         "config_sheet": config_sheet,
         "delivery": delivery,
+        "grid_profit": grid_profit,
         "extreme": extreme,
         "anchor_comparison": window.get("anchor_comparison") if isinstance(window, dict) else None,
         "manual_step": manual,

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { copyText, COPY_FAIL_HINT } from '@/lib/clipboard'
 import { DEFAULT_WINDOW, homeHref, parseMode, parseWindow, type Mode } from '@/lib/modeUrl'
@@ -106,20 +106,6 @@ export function DetailPage() {
     setSp(next, { replace: true })
   }
 
-  // 收益模拟图的实际宽度：用来判断买卖点标记会不会互相压住（手机上图更窄，更容易重叠）
-  const simChartWrap = useRef<HTMLDivElement | null>(null)
-  const simChartRef = useRef<any>(null)
-  const [simChartWidth, setSimChartWidth] = useState(0)
-  useEffect(() => {
-    const el = simChartWrap.current
-    if (!el) return
-    const update = () => setSimChartWidth(el.clientWidth)
-    update()
-    const ro = new ResizeObserver(update)
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [data])
-
   const simOption = useMemo(() => {
     const series = data?.simulation?.equity_series || []
     if (!series.length) return null
@@ -149,50 +135,115 @@ export function DetailPage() {
       const k = dateOnly(d)
       return series.findIndex((e: any) => dateOnly(e.date) === k)
     }
-    // 同一根 K 线上多笔同方向成交合并为一个标记（显示笔数），避免完全重叠
-    const countByBar = (side: string) => {
-      const byBar = new Map<number, number>()
-      fills.forEach((f: any, fi: number) => {
-        if (f.side !== side) return
-        const i = idx(f, fi)
-        if (i < 0) return
-        byBar.set(i, (byBar.get(i) || 0) + 1)
-      })
-      return byBar
-    }
-    const buyBars = countByBar('buy')
-    const sellBars = countByBar('sell')
-    // 同一根 K 线既有买入又有卖出时，B 放在股价线下方、S 放在上方，避免两个圆点完全重叠显示成「BS」
-    // 标记排布：
-    // 1) 同一根 K 线既有买入又有卖出时，B 在股价线下方、S 在上方；
-    // 2) 相邻几根 K 线的标记离得太近会互相压住（例如前一天的 B 和后一天的 S 叠成「BS」），
-    //    这时把后一个标记沿竖直方向挪开，并用细线连回它对应的股价点。
-    type Mk = { i: number; side: 'buy' | 'sell'; n: number }
-    const all: Mk[] = [
-      ...Array.from(buyBars.entries()).map(([i, n]) => ({ i, side: 'buy' as const, n })),
-      ...Array.from(sellBars.entries()).map(([i, n]) => ({ i, side: 'sell' as const, n })),
-    ].sort((a, b) => a.i - b.i || (a.side === 'sell' ? -1 : 1))
-    // 先不挪动标记；图渲染出来后，用图表自己的坐标换算（像素）再排布，见下面的 effect
-    const laid = all.map((m) => ({ ...m, dy: 0 }))
-    const toPoint = (m: { i: number; n: number; dy: number }, color: string, label: string) => ({
-      coord: [m.i, series[m.i].price_nav],
-      value: m.n > 1 ? `${label}${m.n}` : label,
-      symbolOffset: [0, m.dy],
-      itemStyle: { color },
+    // 按 K 线归集成交：同一根 K 线上同方向多笔合并为一个标记，旁边用小数字写笔数（如 B3）
+    type BarFills = { buy: any[]; sell: any[]; label: string }
+    const byBar = new Map<number, BarFills>()
+    fills.forEach((f: any, fi: number) => {
+      const i = idx(f, fi)
+      if (i < 0) return
+      if (!byBar.has(i)) byBar.set(i, { buy: [], sell: [], label: deliveryAligned ? String(drows[fi].date) : String(series[i].date) })
+      const g = byBar.get(i)!
+      if (f.side === 'buy') g.buy.push(f)
+      else if (f.side === 'sell') g.sell.push(f)
     })
-    const buyMarks = laid.filter((m) => m.side === 'buy').map((m) => toPoint(m, '#059669', 'B'))
-    const sellMarks = laid.filter((m) => m.side === 'sell').map((m) => toPoint(m, '#e11d48', 'S'))
-    const leaderLines = laid
-      .filter((m) => Math.abs(m.dy) > 0)
-      .map((m) => [
-        { coord: [m.i, series[m.i].price_nav], symbol: 'circle', symbolSize: 4 },
-        { coord: [m.i, series[m.i].price_nav], symbol: 'none', symbolOffset: [0, m.dy] },
-      ])
+    // 标记直接贴在对应 K 线的股价点上，不为避让挪开：
+    // 只有一侧成交时，标记中心就在股价点上；同一根既买又卖时，S 紧贴股价点上方、B 紧贴下方。
+    const SIZE = 15
+    const HALF = SIZE / 2 + 1
+    const mk = (i: number, side: 'buy' | 'sell', n: number, both: boolean) => ({
+      coord: [i, series[i].price_nav],
+      side,
+      n,
+      symbolOffset: both ? [0, side === 'buy' ? HALF : -HALF] : [0, 0],
+      itemStyle: { color: side === 'buy' ? '#059669' : '#e11d48', borderColor: '#fff', borderWidth: 1 },
+    })
+    const marks: any[] = []
+    Array.from(byBar.keys())
+      .sort((a, b) => a - b)
+      .forEach((i) => {
+        const g = byBar.get(i)!
+        const both = g.buy.length > 0 && g.sell.length > 0
+        if (g.sell.length) marks.push(mk(i, 'sell', g.sell.length, both))
+        if (g.buy.length) marks.push(mk(i, 'buy', g.buy.length, both))
+      })
+
+    const sideText = (f: any) =>
+      f.reason === 'init' ? '买入(初始底仓)' : f.side === 'buy' ? '买入' : '卖出'
+    const sideColor = (f: any) => (f.side === 'buy' ? '#059669' : '#e11d48')
+    const fillLines = (i: number) => {
+      const g = byBar.get(i)
+      if (!g) return ''
+      const all = [...g.buy, ...g.sell]
+      const head = `<div style="margin-top:4px;font-weight:600">本根 K 线成交 ${all.length} 笔${
+        g.buy.length ? `（买入 ${g.buy.length}` : '（'}${g.buy.length && g.sell.length ? '，' : ''}${
+        g.sell.length ? `卖出 ${g.sell.length}` : ''
+      }）</div>`
+      const rows = all
+        .map(
+          (f: any) =>
+            `<div><span style="color:${sideColor(f)};font-weight:600">${sideText(f)}</span>　成交价 ${f.price}　数量 ${Number(
+              f.qty,
+            ).toLocaleString()} 份</div>`,
+        )
+        .join('')
+      return head + rows
+    }
+
+    const zoomed = series.length > 160
+    const ZOOM_BARS = 40
 
     return {
-      tooltip: { trigger: 'axis' },
+      tooltip: {
+        trigger: 'axis',
+        triggerOn: 'mousemove|click',
+        confine: true,
+        // 浮动提示框在左右滑动的宽图里容易被滑动区域裁掉（手机上尤其明显），
+        // 这里只保留竖向指示线，成交明细统一显示在图下方的明细栏里。
+        showContent: false,
+        // 挂到 body：图表比屏幕宽、外层可左右滑动时，提示框不会被滚动容器裁掉（手机上尤其明显）
+
+        textStyle: { fontSize: 11 },
+        formatter: (params: any) => {
+          const arr = Array.isArray(params) ? params : [params]
+          if (!arr.length) return ''
+          const i = arr[0].dataIndex
+          const g = byBar.get(i)
+          const title = g ? g.label.replace('T', ' ').slice(0, 16) : String(arr[0].axisValueLabel ?? arr[0].name ?? '')
+          const lines = arr
+            .filter((p: any) => p.seriesType === 'line')
+            .map((p: any) => `${p.marker}${p.seriesName}：${p.value == null ? '—' : Number(p.value).toFixed(4)}`)
+          return [`<div style="font-weight:600">${title}</div>`, ...lines, fillLines(i)].join('')
+        },
+      },
       legend: { data: ['网格净值', '股价'], top: 0, textStyle: { color: '#78716c', fontSize: 11 } },
-      grid: { left: 44, right: 12, top: 36, bottom: 28 },
+      grid: { left: 44, right: 16, top: 36, bottom: zoomed ? 62 : 28 },
+      // 分时窗口有几百根 K 线：整图按每根 K 线留足标记宽度会宽到上万像素，改为在图内放大一段时间并用滑块左右拖动。
+      // 放大后相邻 K 线拉开，标记仍贴在各自的股价点上。
+      ...(zoomed
+        ? {
+            dataZoom: [
+              {
+                type: 'inside',
+                xAxisIndex: 0,
+                startValue: 0,
+                endValue: ZOOM_BARS - 1,
+                zoomOnMouseWheel: false,
+                moveOnMouseWheel: false,
+                moveOnMouseMove: true,
+              },
+              {
+                type: 'slider',
+                xAxisIndex: 0,
+                startValue: 0,
+                endValue: ZOOM_BARS - 1,
+                height: 18,
+                bottom: 8,
+                brushSelect: false,
+                showDetail: false,
+              },
+            ],
+          }
+        : {}),
       xAxis: {
         type: 'category',
         data: series.map((e: any) => axisDateLabel(e.date)),
@@ -223,113 +274,90 @@ export function DetailPage() {
           itemStyle: { color: '#3b82f6' },
           markPoint: {
             symbol: 'circle',
-            symbolSize: 22,
-            label: { color: '#fff', fontSize: 10, fontWeight: 700 },
-            data: [...buyMarks, ...sellMarks] as any,
-          },
-          markLine: {
-            silent: true,
-            symbol: 'none',
-            lineStyle: { color: '#a8a29e', width: 1, type: 'solid' },
-            label: { show: false },
-            data: leaderLines as any,
+            symbolSize: SIZE,
+            data: marks,
+            label: {
+              color: '#fff',
+              fontSize: 9,
+              fontWeight: 700,
+              formatter: (p: any) => {
+                const d = p.data || {}
+                const letter = d.side === 'buy' ? 'B' : 'S'
+                return d.n > 1 ? `${letter}{c|${d.n}}` : letter
+              },
+              rich: { c: { color: '#fff', fontSize: 7, fontWeight: 700, padding: [0, 0, 4, 0] } },
+            },
+            emphasis: { scale: 1.25 },
           },
         },
       ],
     }
   }, [data])
 
-  // 买卖点排布：渲染后读取每个标记对应股价点的真实像素位置，
-  // 同一根 K 线既买又卖时 B 在下、S 在上；相邻标记会压住时沿竖直方向挪开，并用细线连回股价点。
-  // 挪动范围限制在绘图区内，避免标记被裁掉。
+  // 图的宽度：每根 K 线至少留出约一个标记的宽度，标记密时整张图加宽、左右滑动查看，
+  // 这样相邻 K 线的标记也不会互相压住，且每个标记都留在自己的股价点上。
+  // 图下方的成交明细：鼠标移到 / 点一下某根 K 线时，列出该根 K 线每一笔成交（手机上提示框可能被滑动区域挡住，这里始终能看到）
+  const [pickedBar, setPickedBar] = useState<number | null>(null)
   useEffect(() => {
-    const inst = simChartRef.current?.getEchartsInstance?.()
+    setPickedBar(null)
+  }, [data])
+  const barFills = useMemo(() => {
     const series = data?.simulation?.equity_series || []
-    if (!inst || !simOption || !series.length) return
-    const SIZE = 22
     const fills: any[] = data?.simulation?.fills || []
-    const byBar = (side: string) => {
-      const m = new Map<number, number>()
-      fills.forEach((f: any) => {
-        if (f.side !== side) return
-        const bi = f?.bar_index
-        if (typeof bi === 'number' && bi >= 0 && bi < series.length) m.set(bi, (m.get(bi) || 0) + 1)
+    const drows: any[] = data?.delivery?.rows || []
+    const m = new Map<number, { label: string; items: any[] }>()
+    if (!series.length) return m
+    const keys = series.map((e: any) => String(e.date).replace('T', ' ').slice(0, 16))
+    const aligned =
+      drows.length === fills.length &&
+      fills.every((f: any, i: number) => {
+        const r = drows[i]
+        return r && r.side_key === f.side && Number(r.qty) === Number(f.qty) && Math.abs(Number(r.price) - Number(f.price)) < 1e-9
       })
-      return m
-    }
-    const buyBars = byBar('buy')
-    const sellBars = byBar('sell')
-    // 与 simOption 中的标记顺序一致：先买后卖
-    const order = [
-      ...Array.from(buyBars.entries()).map(([i, n]) => ({ i, side: 'buy' as const, n })),
-      ...Array.from(sellBars.entries()).map(([i, n]) => ({ i, side: 'sell' as const, n })),
-    ]
-    const sorted = [...order].sort((a, b) => a.i - b.i || (a.side === 'sell' ? -1 : 1))
-    let rect: any = null
-    try {
-      rect = (inst as any).getModel().getComponent('grid').coordinateSystem.getRect()
-    } catch {
-      return
-    }
-    const topLimit = rect.y + SIZE / 2 + 1
-    const bottomLimit = rect.y + rect.height - SIZE / 2 - 1
-    const placed: { x: number; y: number }[] = []
-    const dyOf = new Map<string, number>()
-    for (const m of sorted) {
-      const pt = inst.convertToPixel({ seriesIndex: 1 }, [m.i, series[m.i].price_nav]) as number[]
-      if (!pt) continue
-      const [x, y0] = pt
-      const both = buyBars.has(m.i) && sellBars.has(m.i)
-      const base = both ? (m.side === 'buy' ? 14 : -14) : 0
-      // 以 2px 为步长，从离默认位置最近的地方开始找空位，避免大步长跳过可用的空隙
-      const cands: number[] = [base]
-      for (let k = 1; k <= 200; k++) cands.push(base - 2 * k, base + 2 * k)
-      let chosen: number | null = null
-      let fb = base
-      let fbScore = Infinity
-      for (const dy of cands) {
-        const y = y0 + dy
-        if (y < topLimit || y > bottomLimit) continue
-        const hits = placed.filter((q) => Math.hypot(q.x - x, q.y - y) < SIZE + 2)
-        if (!hits.length) {
-          chosen = dy
-          break
-        }
-        if (hits.length < fbScore) {
-          fbScore = hits.length
-          fb = dy
-        }
+    fills.forEach((f: any, fi: number) => {
+      let i = -1
+      const bi = f?.bar_index
+      if (typeof bi === 'number' && Number.isInteger(bi) && bi >= 0 && bi < series.length) i = bi
+      else if (aligned) i = keys.indexOf(String(drows[fi].date).replace('T', ' ').slice(0, 16))
+      if (i < 0) {
+        const d = String(f?.date ?? '')
+        i = series.findIndex((e: any) => e.date === d)
+        if (i < 0) i = series.findIndex((e: any) => dateOnly(e.date) === dateOnly(d))
       }
-      if (chosen === null) {
-        // 竖直方向放不下：夹在绘图区内，选重叠最少的位置
-        chosen = Math.min(Math.max(y0 + fb, topLimit), bottomLimit) - y0
+      if (i < 0) return
+      if (!m.has(i)) {
+        const raw = aligned ? String(drows[fi].date) : String(series[i].date)
+        m.set(i, { label: raw.replace('T', ' ').slice(0, 16), items: [] })
       }
-      placed.push({ x, y: y0 + chosen })
-      dyOf.set(`${m.side}-${m.i}`, chosen)
-    }
-    const mk = (m: { i: number; side: 'buy' | 'sell'; n: number }) => {
-      const dy = dyOf.get(`${m.side}-${m.i}`) ?? 0
-      return {
-        coord: [m.i, series[m.i].price_nav],
-        value: m.n > 1 ? `${m.side === 'buy' ? 'B' : 'S'}${m.n}` : m.side === 'buy' ? 'B' : 'S',
-        symbolOffset: [0, dy],
-        itemStyle: { color: m.side === 'buy' ? '#059669' : '#e11d48' },
-      }
-    }
-    const leaders = order
-      .filter((m) => Math.abs(dyOf.get(`${m.side}-${m.i}`) ?? 0) > 0.5)
-      .map((m) => [
-        { coord: [m.i, series[m.i].price_nav], symbol: 'circle', symbolSize: 4 },
-        { coord: [m.i, series[m.i].price_nav], symbol: 'none', symbolOffset: [0, dyOf.get(`${m.side}-${m.i}`) ?? 0] },
-      ])
-    inst.setOption({ series: [{}, { markPoint: { data: order.map(mk) }, markLine: { data: leaders } }] })
-  }, [simOption, data, simChartWidth])
+      m.get(i)!.items.push(f)
+    })
+    m.forEach((g) => g.items.sort((a: any, b: any) => (a.side === b.side ? 0 : a.side === 'buy' ? -1 : 1)))
+    return m
+  }, [data])
+  const simEvents = useMemo(
+    () => ({
+      updateAxisPointer: (e: any) => {
+        const ax = e?.axesInfo?.[0]
+        if (ax && typeof ax.value === 'number') setPickedBar(ax.value)
+      },
+      click: (prm: any) => {
+        if (prm?.componentType === 'markPoint' && Array.isArray(prm?.data?.coord)) setPickedBar(prm.data.coord[0])
+        else if (typeof prm?.dataIndex === 'number') setPickedBar(prm.dataIndex)
+      },
+    }),
+    [],
+  )
+
+  const simBarCount = data?.simulation?.equity_series?.length || 0
+  const simChartZoomed = simBarCount > 160
+  const simChartMinWidth = simChartZoomed ? 0 : Math.max(640, 60 + simBarCount * 17)
 
   const cs = data?.config_sheet
   const suit = data?.suitability
   const sim = data?.simulation?.metrics
   const extreme = data?.extreme
   const anchorCmp = data?.anchor_comparison || data?.window_meta?.anchor_comparison
+  const gp = data?.grid_profit
 
   const sheetText: string = (() => {
     if (!cs?.copy_text) return ''
@@ -427,7 +455,7 @@ export function DetailPage() {
       {data && (
         <>
           {/* 适用性评测 */}
-          <section className="xh-card overflow-hidden">
+          <section className="xh-card overflow-hidden xh-sheet">
             <div className="bg-gradient-to-r from-orange-500 to-rose-500 px-4 py-2.5 text-white text-[13px] font-semibold flex items-center justify-between">
               <span>网格适用性评测</span>
               <span className="text-orange-100 text-[11px]">{data.is_synthetic ? '示例数据' : '扶摇真实数据'}</span>
@@ -531,19 +559,76 @@ export function DetailPage() {
               </div>
             )}
             <div className="mt-3 overflow-x-auto">
-              <div ref={simChartWrap} style={{ minWidth: 640 }}>
-                {simOption && <ReactECharts ref={simChartRef} option={simOption} notMerge style={{ height: 270 }} />}
+              <div style={{ minWidth: simChartMinWidth }} data-testid="sim-chart">
+                {simOption && (
+                  <ReactECharts option={simOption} notMerge onEvents={simEvents} style={{ height: simChartZoomed ? 340 : 300 }} />
+                )}
               </div>
             </div>
-            <p className="mt-1 text-[11px] text-stone-400 sm:hidden">手机屏幕较窄，图表可以左右滑动查看买卖点</p>
-            <p className="text-[11px] text-stone-400 mt-1">红线网格净值 · 蓝线股价（归一）· B/S 为回测成交</p>
+            {simChartMinWidth > 640 && (
+              <p className="mt-1 text-[11px] text-stone-400">← 图表已按 K 线数量加宽，可左右滑动查看买卖点 →</p>
+            )}
+            {simChartZoomed && (
+              <p className="mt-1 text-[11px] text-stone-400">
+                分时 K 线较多，图中先放大显示开头约 40 根；拖动图下方滑块（或在图上左右拖动）查看其他时段，拖滑块两端可调整放大范围。
+              </p>
+            )}
+            <div className="text-[11px] text-stone-500 mt-1 leading-relaxed space-y-0.5">
+              <p>
+                红线网格净值 · 蓝线股价（归一）·{' '}
+                <span className="inline-block w-3.5 h-3.5 rounded-full bg-emerald-600 text-white text-[9px] font-bold text-center leading-[14px]">B</span>{' '}
+                买入 ·{' '}
+                <span className="inline-block w-3.5 h-3.5 rounded-full bg-rose-600 text-white text-[9px] font-bold text-center leading-[14px]">S</span>{' '}
+                卖出（回测成交）
+              </p>
+              <p>
+                每个标记都贴在对应那根 K 线的股价点上。同一根 K 线同方向成交多笔时合并为一个标记，右上角小数字是笔数，例如{' '}
+                <span className="font-semibold text-emerald-700">B3</span> 表示这根 K 线买入 3 笔，
+                <span className="font-semibold text-rose-700">S2</span> 表示卖出 2 笔。同一根既有买入又有卖出时，S 紧贴股价点上方、B 紧贴下方。
+              </p>
+              <p>鼠标移到或点一下某一天，图下方会列出该根 K 线每一笔的买入/卖出、成交价和数量。</p>
+            </div>
+
+            <div className="mt-2 rounded-lg border border-stone-100 bg-stone-50/60 px-3 py-2 text-[12px]" data-testid="bar-fills">
+              {pickedBar != null && barFills.get(pickedBar) ? (
+                (() => {
+                  const g = barFills.get(pickedBar)!
+                  const nb = g.items.filter((f: any) => f.side === 'buy').length
+                  const ns = g.items.filter((f: any) => f.side === 'sell').length
+                  return (
+                    <>
+                      <div className="font-semibold text-stone-800">
+                        {g.label}　成交 {g.items.length} 笔
+                        {nb ? `（买入 ${nb}${ns ? `，卖出 ${ns}` : ''}）` : ns ? `（卖出 ${ns}）` : ''}
+                      </div>
+                      <div className="mt-1 space-y-0.5">
+                        {g.items.map((f: any, k: number) => (
+                          <div key={k} className="text-stone-700">
+                            <span className={f.side === 'buy' ? 'text-emerald-600 font-semibold' : 'text-rose-600 font-semibold'}>
+                              {f.reason === 'init' ? '买入(初始底仓)' : f.side === 'buy' ? '买入' : '卖出'}
+                            </span>
+                            　成交价 {f.price}　数量 {Number(f.qty).toLocaleString()} 份
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  )
+                })()
+              ) : pickedBar != null ? (
+                <span className="text-stone-500">
+                  {String(data?.simulation?.equity_series?.[pickedBar]?.date ?? '').replace('T', ' ').slice(0, 16)}　这根 K 线没有成交
+                </span>
+              ) : (
+                <span className="text-stone-500">鼠标移到或点一下图上的某一天，这里列出该根 K 线每一笔的买入/卖出、成交价和数量。</span>
+              )}
+            </div>
 
             {anchorCmp && <AnchorComparison cmp={anchorCmp} />}
           </section>
 
           {/* 配置单 */}
           {cs && (
-            <section className="xh-card overflow-hidden">
+            <section className="xh-card overflow-hidden xh-sheet">
               <div className="px-4 py-3 border-b border-stone-100 flex items-center justify-between gap-2 bg-gradient-to-r from-orange-50 to-white">
                 <div>
                   <h2 className="text-[16px] font-bold text-stone-900">优选网格配置单</h2>
@@ -593,6 +678,13 @@ export function DetailPage() {
                 <SheetRow k="当前股价" v={`${cs.current_price}（${cs.current_price_date}）`} />
                 <SheetRow k="建仓提示" v={cs.entry_label} />
                 <SheetRow k="每次买卖数量" v={`${cs.quantity_per_grid} 份 · 约切分 ${cs.fund_slices} 笔`} emphasis />
+                {gp?.ok && gp.at_anchor && (
+                  <SheetRow
+                    k="每格利润(估算)"
+                    v={`约 ${money(gp.at_anchor.net)} 元/格（已扣费）`}
+                    emphasis
+                  />
+                )}
                 <SheetRow k="建议初始底仓" v={`${cs.suggested_initial_inventory} 份`} />
                 <SheetRow
                   k="价格波动区间"
@@ -611,6 +703,7 @@ export function DetailPage() {
                   />
                 </div>
               )}
+              {gp?.ok && gp.at_anchor && <GridProfit gp={gp} />}
               <p className="px-4 pb-3 text-[11px] text-stone-400 leading-relaxed">
                 {cs.anchor_note} {cs.price_band.note}
               </p>
@@ -750,8 +843,14 @@ export function DetailPage() {
                 />
               </div>
             )}
+            {!!data.delivery?.rows?.length && (
+              <div className="mt-2 text-[12px] text-stone-500" data-testid="delivery-count">
+                共 {data.delivery.rows.length} 笔成交（含初始底仓），下表显示全部
+                {data.delivery.rows.length > 12 ? '，可在表格内上下滚动' : ''}
+              </div>
+            )}
             <div className="xh-scroll-hint sm:hidden">← 左右滑动查看更多 →</div>
-            <div className="overflow-x-auto mt-3">
+            <div className="overflow-auto mt-3 max-h-[520px] rounded-lg border border-stone-100" data-testid="delivery-scroll">
               <table className="xh-table xh-delivery-table">
                 <thead>
                   <tr>
@@ -768,7 +867,7 @@ export function DetailPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {(data.delivery?.rows || []).slice(0, 80).map((r: any, i: number) => (
+                  {(data.delivery?.rows || []).map((r: any, i: number) => (
                     <tr key={`${r.date}-${i}`}>
                       <td className="whitespace-nowrap xh-sticky-col">{r.date}</td>
                       <td className={r.side_key === 'buy' ? 'text-emerald-600 font-semibold' : 'text-rose-600 font-semibold'}>
@@ -811,6 +910,83 @@ function SheetRow({ k, v, emphasis }: { k: string; v: string; emphasis?: boolean
     <div className={`flex gap-3 py-2.5 border-b border-stone-100 last:border-0 ${emphasis ? 'bg-orange-50/50 -mx-4 px-4' : ''}`}>
       <div className="w-[108px] shrink-0 text-[13px] text-stone-500">{k}</div>
       <div className={`text-[14px] text-stone-900 ${emphasis ? 'font-bold' : 'font-semibold'}`}>{v}</div>
+    </div>
+  )
+}
+
+function money(v: number | null | undefined) {
+  if (v == null || Number.isNaN(v)) return '—'
+  return Number(v).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+}
+
+function pctStr(v: number | null | undefined) {
+  if (v == null || Number.isNaN(v)) return '—'
+  return `${+(v * 100).toFixed(2)}%`
+}
+
+/** 每格利润：按当前网格参数估算的一格价差收益（已扣费），以及回测中真实完成的网格来回 */
+function GridProfit({ gp }: { gp: any }) {
+  const a = gp.at_anchor
+  const rz = gp.realized
+  const sameRange = Math.abs(gp.net_max - gp.net_min) < 0.005
+  return (
+    <div className="mx-4 mb-3 rounded-xl border border-emerald-100 bg-emerald-50/40 p-3" data-testid="grid-profit">
+      <div className="text-[14px] font-bold text-stone-900">每格利润（按当前网格参数估算）</div>
+      <div className="mt-1.5 text-[13px] text-stone-700 leading-relaxed">
+        在 <span className="font-semibold">{a.buy_price}</span> 买入、<span className="font-semibold">{a.sell_price}</span> 卖出{' '}
+        {Number(gp.quantity_per_grid).toLocaleString()} 份：毛利润约 {money(a.gross)} 元，扣买入佣金 {money(a.fee_buy)} 元、卖出佣金{' '}
+        {money(a.fee_sell)} 元后，<span className="font-bold text-emerald-700">每格净利润约 {money(a.net)} 元（已扣费）</span>。
+      </div>
+      <div className="mt-1 text-[12px] text-stone-600 leading-relaxed">
+        这一格是中枢价（波段基准价 {gp.anchor_price}）附近的一格。
+        {gp.asymmetric
+          ? `非对称网格：买入步长 ${pctStr(gp.buy_delta)}、卖出步长 ${pctStr(gp.sell_delta)}，按相邻两条网格线的实际价差计算。`
+          : `步长 ${pctStr(gp.buy_delta)}，按百分比。`}
+        {sameRange
+          ? ''
+          : ` 各格价差随价位不同，全部 ${gp.pairs.length} 格的每格净利润约 ${money(gp.net_min)} ~ ${money(gp.net_max)} 元。`}
+      </div>
+      {gp.pairs?.length > 1 && (
+        <div className="overflow-x-auto mt-2">
+          <table className="xh-table xh-gp-table text-[12px]">
+            <thead>
+              <tr>
+                <th>格（买入 → 卖出）</th>
+                <th>毛利润</th>
+                <th>两边佣金</th>
+                <th>净利润</th>
+              </tr>
+            </thead>
+            <tbody>
+              {gp.pairs.map((p: any, i: number) => (
+                <tr key={i} className={p === a || (p.buy_price === a.buy_price && p.sell_price === a.sell_price) ? 'bg-emerald-50 font-semibold' : ''}>
+                  <td className="whitespace-nowrap">
+                    {p.buy_price} → {p.sell_price}
+                    {p.buy_price === a.buy_price && p.sell_price === a.sell_price ? '（中枢附近）' : ''}
+                  </td>
+                  <td>{money(p.gross)}</td>
+                  <td>{money(p.fees)}</td>
+                  <td>{money(p.net)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {rz && (
+        <div className="mt-2 pt-2 border-t border-emerald-100 text-[12px] text-stone-700 leading-relaxed">
+          <span className="font-semibold text-stone-800">回测实际完成的网格来回：</span>
+          {rz.completed_cycles} 次，净利润合计 {money(rz.net_total)} 元（已扣费）
+          {rz.net_avg != null ? `，平均每次 ${money(rz.net_avg)} 元` : ''}
+          {rz.net_min != null ? `，单次 ${money(rz.net_min)} ~ ${money(rz.net_max)} 元` : ''}。
+          {rz.open_grid_buys ? ` 另有 ${rz.open_grid_buys} 笔网格买入尚未卖出，未计入。` : ''}
+          {rz.initial_inventory_sells
+            ? ` 初始底仓卖出 ${rz.initial_inventory_sells} 次（净利润合计 ${money(rz.initial_inventory_net_total)} 元），没有对应的网格买入，不计入网格来回。`
+            : ''}
+          <div className="text-[11px] text-stone-400 mt-0.5">{rz.note}</div>
+        </div>
+      )}
+      <div className="text-[11px] text-stone-400 mt-1.5 leading-relaxed">{gp.note}</div>
     </div>
   )
 }

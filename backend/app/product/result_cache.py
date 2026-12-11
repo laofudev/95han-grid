@@ -28,7 +28,7 @@ BARS_CACHE_DIR = ROOT / ".cache" / "bars"
 # 改动回测 / 选参 / 榜单排序算法时 +1，让旧缓存全部失效
 # v3：新增「首日开盘锚点」对照超额（anchor_comparison），旧缓存缺该字段
 # v4：修复每日交易信号日期匹配（旧缓存里信号全是「观望」）；扫描清单 20 → 42 只
-ALGO_VERSION = 5  # fix7: simulation.fills 增加 bar_index（分时 B/S 标记定位）
+ALGO_VERSION = 6  # t64: 详情新增每格利润 grid_profit（旧缓存缺该字段）
 
 INTRADAY_TTL_SEC = 300
 FAILURE_TTL_SEC = 60

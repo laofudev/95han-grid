@@ -149,3 +149,22 @@ input[type='checkbox'] { width: 1rem; height: 1rem; padding: 0; flex: 0 0 auto; 
   box-shadow: 1px 0 0 var(--xh-line), 6px 0 8px -6px rgba(28, 25, 23, 0.18);
 }
 .xh-delivery-table thead th.xh-sticky-col { z-index: 3; }
+
+/* 交割单：显示全部成交，表格区域内部上下滚动；表头固定在顶部 */
+.xh-delivery-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--xh-card);
+  box-shadow: 0 1px 0 var(--xh-line);
+}
+.xh-delivery-table thead th.xh-sticky-col { z-index: 4; }
+
+/* 每格利润各格明细：手机上缩小字号与左右留白，四列都能放下 */
+@media (max-width: 480px) {
+  .xh-gp-table th, .xh-gp-table td { padding-left: 0.2rem; padding-right: 0.2rem; font-size: 11px; white-space: nowrap; }
+}
+/* 配置单卡片在手机上允许内部横向滚动，避免每格利润明细被裁掉 */
+@media (max-width: 480px) {
+  .xh-sheet { overflow-x: auto; }
+}
