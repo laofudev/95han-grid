@@ -29,10 +29,12 @@ BARS_CACHE_DIR = ROOT / ".cache" / "bars"
 # v3：新增「首日开盘锚点」对照超额（anchor_comparison），旧缓存缺该字段
 # v4：修复每日交易信号日期匹配（旧缓存里信号全是「观望」）；扫描清单 20 → 42 只
 # v10（t72）：步长按回测窗 ATR×k_max(2) 定尺度
-ALGO_VERSION = 11  # t75: 窗前 ATR20 无前视、开盘含费基准、底仓 T+1、真闭环、1 跳滑点 + 5 跳最小格距、网格净贡献、同口径样本外、配置单按最新收盘价建格
+ALGO_VERSION = 12  # t79: 配置单 / 每格利润 / 极端测算同一套份数、持仓超底仓最大持仓自洽、小资金提醒、手动步长交易次数、ATR 费用下限文案
 
 INTRADAY_TTL_SEC = 300
 FAILURE_TTL_SEC = 60
+# 公开接口防刷：同一缓存键在冷却期内再次 force_refresh=true 时直接复用刚算好的结果，不重复重算
+FORCE_REFRESH_COOLDOWN_SEC = int(os.getenv("FORCE_REFRESH_COOLDOWN_SEC", "180"))
 DAILY_CLOSE_HHMM = (15, 5)  # 15:00 收盘后留 5 分钟给数据源落地
 
 _locks: dict[str, threading.Lock] = {}
@@ -137,6 +139,22 @@ def cached_call(
     path = RESULT_CACHE_DIR / f"{kind}_{key}.json"
 
     with _lock_for(key):
+        if force_refresh and FORCE_REFRESH_COOLDOWN_SEC > 0:
+            entry = _read(path)
+            if (
+                entry is not None
+                and entry.get("algo_version") == ALGO_VERSION
+                and not entry.get("is_failure")
+                and time.time() - float(entry.get("generated_ts") or 0) < FORCE_REFRESH_COOLDOWN_SEC
+            ):
+                result = dict(entry.get("result") or {})
+                result["generated_at"] = entry.get("generated_at")
+                result["from_cache"] = True
+                result["cache_note"] = (
+                    f"{FORCE_REFRESH_COOLDOWN_SEC // 60} 分钟内刚重新计算过，直接复用该结果（防止重复重算）"
+                )
+                result["cache_reason"] = "force_refresh_cooldown"
+                return result
         if not force_refresh:
             entry = _read(path)
             if entry is not None:

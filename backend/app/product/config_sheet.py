@@ -10,7 +10,11 @@ from typing import Any, Optional
 
 from backend.app.domain.config import AccountConfig, CostConfig, GridCandidate
 from backend.app.domain.types import round_tick
-from backend.app.research.candidates import anchored_ratio_lines, trade_fee
+from backend.app.research.candidates import anchored_ratio_lines, pair_net, trade_fee
+
+# 小资金提醒阈值：两边佣金（含滑点）吃掉超过一半毛利，或单格净利不足 20 元
+SMALL_CAP_FEE_SHARE = 0.5
+SMALL_CAP_MIN_NET = 20.0
 
 BROKER_NOTE = (
     "主流券商网格条件单多采用移动基准（成交后以成交价为新基准），且需手动建底仓，"
@@ -80,6 +84,74 @@ def _backtest_grid_reference(cand: GridCandidate, current_price: float, anchor_d
     }
 
 
+def build_live_candidate(
+    cand: GridCandidate,
+    current_price: float,
+    *,
+    buy_delta: Optional[float],
+    sell_delta: Optional[float],
+    account: Optional[AccountConfig],
+    costs: Optional[CostConfig],
+) -> tuple[GridCandidate, Optional[str]]:
+    """以最新收盘价为基准，用回测选出的步长与切分笔数重建网格（配置单 / 每格利润 / 极端测算共用）。
+
+    返回 (live_cand, live_reason)。重算不可行时 live_reason 为大白话原因，live_cand 退回为
+    「最新收盘价格线 + 回测每格份数」，保证页面各卡片仍是同一套份数。
+    """
+    from backend.app.product.manual_step import build_manual_candidate, humanize_reason
+
+    n_down, n_up = cand.n_down, cand.n_up
+    slices = max(n_down + n_up, 1)
+    tick = account.tick_size if account is not None else 0.001
+    bd = buy_delta if buy_delta is not None else cand.delta
+    sd = sell_delta if sell_delta is not None else cand.delta
+    P_live = round_tick(float(current_price), tick)
+    if account is not None and costs is not None:
+        live = build_manual_candidate(P_live, bd, sd, slices, account, costs, atr=cand.atr20)
+        if live.feasible:
+            return live, None
+        reason = humanize_reason(live.rejection_reason, account)
+    else:
+        reason = None
+    lines = _fixed_lines(P_live, bd, sd, n_down, n_up, tick)
+    q = cand.quantity_per_grid
+    fb = cand.model_copy(
+        update={
+            "P0": P_live,
+            "lines": lines,
+            "quantity_per_grid": q,
+            "initial_inventory": int(n_up * q),
+            "lower_buy_notional": sum(p * q for p in lines[:n_down]),
+        }
+    )
+    return fb, reason
+
+
+def small_capital_warning(lines: list[float], n_down: int, q: int, costs: Optional[CostConfig]) -> Optional[dict[str, Any]]:
+    """基准价附近一格（基准价买入 → 上一格卖出）的毛利与佣金；佣金占比过高或净利过低时给出提醒。"""
+    if costs is None or q <= 0 or len(lines) < n_down + 2:
+        return None
+    info = pair_net(lines[n_down], lines[n_down + 1], q, costs)
+    gross = float(info["gross"])
+    fees = float(info["fee_buy"] + info["fee_sell"] + info["slip_buy"] + info["slip_sell"])
+    net = float(info["net"])
+    share = fees / gross if gross > 0 else 1.0
+    if share <= SMALL_CAP_FEE_SHARE and net >= SMALL_CAP_MIN_NET:
+        return None
+    return {
+        "gross": round(gross, 2),
+        "fees": round(fees, 2),
+        "net": round(net, 2),
+        "fee_share": round(share, 4),
+        "text": (
+            f"小资金提醒：每格成交金额较小（每笔约 {q * lines[n_down]:,.0f} 元），"
+            f"最低 {costs.min_commission:g} 元佣金会吃掉大部分价差利润——基准价附近一格毛利约 {gross:.2f} 元，"
+            f"两边佣金与滑点约 {fees:.2f} 元（占 {share:.0%}），净利约 {net:.2f} 元。"
+            "可提高可用资金、减少切分笔数，或确认券商是否免 5 元最低佣金。"
+        ),
+    }
+
+
 def build_config_sheet(
     cand: GridCandidate,
     *,
@@ -100,10 +172,10 @@ def build_config_sheet(
     costs: Optional[CostConfig] = None,
     user_holdings: Optional[int] = None,
     available_cash: Optional[float] = None,
+    mode_label: Optional[str] = None,
+    live_candidate: Optional[tuple[GridCandidate, Optional[str]]] = None,
 ) -> dict[str, Any]:
     """cand 是回测选出的候选（锚点 = 回测窗首日开盘）；配置单按 current_price 重建格线。"""
-    from backend.app.product.manual_step import build_manual_candidate
-
     n_down, n_up = cand.n_down, cand.n_up
     slices = max(n_down + n_up, 1)
     tick = account.tick_size if account is not None else 0.001
@@ -112,28 +184,18 @@ def build_config_sheet(
     cur = float(current_price)
     P_live = round_tick(cur, tick)
 
-    live: Optional[GridCandidate] = None
-    live_reason: Optional[str] = None
-    if account is not None and costs is not None:
-        live = build_manual_candidate(P_live, bd, sd, slices, account, costs, atr=cand.atr20)
-        if not live.feasible:
-            live_reason = live.rejection_reason
-    if live is not None and live.feasible:
-        lines = list(live.lines)
-        q = live.quantity_per_grid
-        stress = {
-            "stress_price": live.stress_price,
-            "stress_loss": live.stress_loss,
-            "stress_loss_rate": live.stress_loss_rate,
-        }
-    else:
-        lines = _fixed_lines(P_live, bd, sd, n_down, n_up, tick)
-        q = cand.quantity_per_grid
-        stress = {
-            "stress_price": cand.stress_price,
-            "stress_loss": cand.stress_loss,
-            "stress_loss_rate": cand.stress_loss_rate,
-        }
+    if live_candidate is None:
+        live_candidate = build_live_candidate(
+            cand, cur, buy_delta=bd, sell_delta=sd, account=account, costs=costs
+        )
+    live, live_reason = live_candidate
+    lines = list(live.lines)
+    q = int(live.quantity_per_grid)
+    stress = {
+        "stress_price": live.stress_price,
+        "stress_loss": live.stress_loss,
+        "stress_loss_rate": live.stress_loss_rate,
+    }
     live_feasible = live_reason is None
 
     next_buy = lines[n_down - 1] if n_down >= 1 else None
@@ -166,15 +228,27 @@ def build_config_sheet(
 
     # 用户已有持仓 / 可用资金：保留建议底仓，另列差额，如实核算
     holdings_info: Optional[dict[str, Any]] = None
+    held_qty = int(user_holdings) if user_holdings is not None and user_holdings > 0 else 0
+    # 最大持仓：默认 = 建议底仓 + 下方各格；已有持仓超过建议底仓时按「保留全部现有持仓 + 下方各格」给，避免低于现有持仓被券商拒单
+    max_pos = max(suggested_inv, held_qty) + n_down * q
     if user_holdings is not None and user_holdings >= 0:
         gap = int(user_holdings) - suggested_inv
         if gap < 0:
             gap_label = f"需补建 {-gap} 份底仓"
         elif gap > 0:
-            gap_label = f"比建议底仓多 {gap} 份（多出部分不在本网格计划内，可视作长期底仓或择机减持）"
+            gap_label = (
+                f"比建议底仓多 {gap} 份。若保留全部现有持仓并继续向下挂 {n_down} 格，最大持仓需设为 {max_pos} 份；"
+                f"若不打算继续加仓，可先减仓到建议底仓 {suggested_inv} 份，或把最大持仓设为当前持仓 {int(user_holdings)} 份"
+            )
         else:
             gap_label = "与建议底仓一致"
-        holdings_info = {"user_holdings": int(user_holdings), "suggested": suggested_inv, "gap": gap, "label": gap_label}
+        holdings_info = {
+            "user_holdings": int(user_holdings),
+            "suggested": suggested_inv,
+            "gap": gap,
+            "label": gap_label,
+            "max_position": max_pos,
+        }
 
     cash_plan: Optional[dict[str, Any]] = None
     cash_basis = available_cash if available_cash is not None and available_cash > 0 else None
@@ -192,7 +266,17 @@ def build_config_sheet(
                 affordable += 1
             else:
                 break
-        if remaining < 0:
+        if held > suggested_inv:
+            head = (
+                f"你已有 {held} 份，多于建议底仓 {suggested_inv} 份，不用补底仓；"
+                f"若保留全部现有持仓并继续向下挂 {n_down} 格，最大持仓需设为 {max_pos} 份，"
+            )
+            if affordable < n_down:
+                note = head + f"可用资金只够下方 {affordable}/{n_down} 格买入，更低的格将无钱可买。"
+            else:
+                note = head + f"可用资金可覆盖下方全部 {n_down} 格买入。"
+            note += f"若不打算继续加仓，可先减仓，或把最大持仓设为当前持仓 {held} 份（此时下跌不再买入）。"
+        elif remaining < 0:
             note = f"可用资金 {cash_basis:,.0f} 元不够补建底仓（约需 {need_base:,.0f} 元），建议减少每格份数或先不补底仓。"
         elif affordable < n_down:
             note = f"补建底仓约需 {need_base:,.0f} 元，剩余资金只够下方 {affordable}/{n_down} 格买入，更低的格将无钱可买。"
@@ -206,6 +290,7 @@ def build_config_sheet(
             "affordable_buy_grids": affordable,
             "buy_grids": n_down,
             "lower_grids_cost": round(sum(q * p + trade_fee(q * p, costs, "buy") for p in lines[:n_down]), 2),
+            "max_position": max_pos,
             "note": note,
         }
 
@@ -228,7 +313,10 @@ def build_config_sheet(
         n_down=n_down,
         holdings_info=holdings_info,
         settlement=(account.settlement.value if account is not None else None),
+        max_pos=max_pos,
     )
+    small_cap = small_capital_warning(lines, n_down, q, costs) if live_feasible else None
+    settlement_value = account.settlement.value if account is not None else None
     sheet = {
         "title": "网格配置单",
         "framing": (
@@ -271,6 +359,10 @@ def build_config_sheet(
         "live_reason": live_reason,
         "quantity_per_grid": q,
         "backtest_quantity_per_grid": cand.quantity_per_grid,
+        "max_position": max_pos,
+        "small_capital_warning": small_cap,
+        "mode_label": mode_label,
+        "settlement": settlement_value,
         "suggested_initial_inventory": suggested_inv,
         "fund_slices": slices,
         "price_band": {
@@ -323,6 +415,9 @@ def build_config_sheet(
         suggested_inv=suggested_inv,
         holdings_info=holdings_info,
         broker_form=broker_form,
+        mode_label=mode_label,
+        settlement=settlement_value,
+        small_cap_text=(small_cap or {}).get("text"),
     )
     if chip:
         sheet["chip_center"] = chip
@@ -369,11 +464,23 @@ def _format_copy_text(
     suggested_inv: int,
     holdings_info: Optional[dict[str, Any]] = None,
     broker_form: Optional[dict[str, Any]] = None,
+    mode_label: Optional[str] = None,
+    settlement: Optional[str] = None,
+    small_cap_text: Optional[str] = None,
 ) -> str:
     out = ["【ETF网格罗盘配置单】按最新收盘价重建格线（步长与份数来自历史回测）"]
     ident = _etf_identity_line(etf_name, etf_code)
     if ident:
         out.append(ident)
+    meta = []
+    if mode_label:
+        meta.append(f"模式：{mode_label}")
+    if settlement in ("T+0", "T+1"):
+        meta.append(
+            f"交收规则：{settlement}（" + ("当天买入可当天卖" if settlement == "T+0" else "当天买入的份额次日才能卖") + "）"
+        )
+    if meta:
+        out.append("；".join(meta))
     out.extend([
         "涨跌类型：按百分比",
         f"波段基准价：{P_live}（最新收盘价，{str(price_date)[:10]}）",
@@ -386,6 +493,8 @@ def _format_copy_text(
     ])
     if holdings_info is not None:
         out.append(f"你当前持仓：{holdings_info['user_holdings']} 份；{holdings_info['label']}")
+    if small_cap_text:
+        out.append(small_cap_text)
     out.extend([
         f"价格波动区间（含缓冲）：{band_low} ~ {band_high}",
         f"回测锚点：{bt_anchor}（回测窗首日 {str(anchor_date)[:10]} 开盘价，仅用于历史验证）",
@@ -427,6 +536,7 @@ def build_broker_form(
     n_down: int,
     holdings_info: Optional[dict[str, Any]] = None,
     settlement: Optional[str] = None,
+    max_pos: Optional[int] = None,
 ) -> dict[str, Any]:
     """把配置单参数逐项对应到券商 App 网格条件单表单（字段名参考国元证券与东财 / 银河 / 华泰 / 同花顺等公开说明）。
 
@@ -440,7 +550,19 @@ def build_broker_form(
     amt_buy = q * next_buy if next_buy else None
     amt_sell = q * next_sell if next_sell else None
     inv_amt = suggested_inv * P_live
-    max_pos = suggested_inv + n_down * q
+    held = int(holdings_info["user_holdings"]) if holdings_info is not None else 0
+    if max_pos is None:
+        max_pos = max(suggested_inv, held) + n_down * q
+    if held > suggested_inv:
+        pos_value = f"最大持仓 {max_pos} 份（= 你现有 {held} + 下方 {n_down} 格 × {q}）；最小底仓留空或 0"
+        pos_note = (
+            f"你现有持仓 {held} 份已超过建议底仓 {suggested_inv} 份：若保留全部现有持仓并继续向下挂 {n_down} 格，"
+            f"最大持仓需设为 {max_pos} 份，否则券商会因持仓已达上限拒绝买入。"
+            f"若不打算继续加仓，可先减仓到 {suggested_inv} 份，或把最大持仓设为当前持仓 {held} 份（下跌时不再买入）。"
+        )
+    else:
+        pos_value = f"最大持仓 {max_pos} 份；最小底仓留空或 0"
+        pos_note = f"最大持仓 = 建议底仓 {suggested_inv} + 下方 {n_down} 格 × {q}，单边下跌时防止越买越多。"
     if holdings_info is not None:
         gap = int(holdings_info["gap"])
         if gap < 0:
@@ -501,9 +623,9 @@ def build_broker_form(
         },
         {
             "key": "position_limits", "group": "高级设置", "field": "最大持仓 / 最小底仓（选填）",
-            "value": f"最大持仓 {max_pos} 份；最小底仓留空或 0",
+            "value": pos_value,
             "copy_note": None,
-            "note": f"最大持仓 = 建议底仓 {suggested_inv} + 下方 {n_down} 格 × {q}，单边下跌时防止越买越多。",
+            "note": pos_note,
         },
         {
             "key": "order_price", "group": "高级设置", "field": "委托价格",

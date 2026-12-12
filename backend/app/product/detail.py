@@ -13,11 +13,11 @@ from backend.app.data.quality import validate_bars
 from backend.app.domain.config import AccountConfig, CandidateSpace, CostConfig, SettlementRule
 from backend.app.product.alpha_search import buffer_pct_for_window
 from backend.app.product.chip_center import estimate_chip_center
-from backend.app.product.config_sheet import build_config_sheet
+from backend.app.product.config_sheet import build_config_sheet, build_live_candidate
 from backend.app.product.delivery import build_delivery_sheet
 from backend.app.product.grid_profit import build_grid_profit
 from backend.app.product.extreme import extreme_scenarios
-from backend.app.product.manual_step import compare_manual_step
+from backend.app.product.manual_step import compare_manual_step, humanize_reason, validate_manual_inputs
 from backend.app.product.settlement_infer import resolve_settlement
 from backend.app.product.window_backtest import run_product_window
 from backend.app.scan.hard_gates import check_hard_gates
@@ -43,6 +43,52 @@ def _score_label(score: Optional[float]) -> str:
         if score >= thr:
             return lab
     return "适配性偏弱"
+
+
+NOT_FOUND_HINT = "暂不支持该标的或找不到该 ETF，请检查 6 位代码与市场后缀（如 510300.SH）。"
+
+
+def public_error(msg: Any) -> str:
+    """对外报错：去掉数据供应商名称与内部业务码，换成中性提示。"""
+    s = str(msg or "加载失败")
+    if any(k in s for k in ("不支持该标的", "找不到该基金", "Fund not found", "3001")):
+        return NOT_FOUND_HINT
+    if "Key" in s and ("无效" in s or "未配置" in s):
+        return "行情数据服务暂不可用，请稍后再试。"
+    if "过于频繁" in s:
+        return "行情数据请求过于频繁，请稍后再试。"
+    if "无法连接" in s:
+        return "暂时连不上行情数据服务，请检查网络后重试。"
+    if "参数错误" in s:
+        return "代码或日期格式有误：" + NOT_FOUND_HINT
+    import re
+
+    s = s.replace("扶摇", "行情数据源")
+    s = re.sub(r"（?(HTTP \d+，)?业务 code [^）)]*[）)]?", "", s)
+    return s
+
+
+def validate_user_capital(available_cash: Optional[float], current_holdings: Optional[float]) -> Optional[str]:
+    """可用资金必须 > 0；当前持仓不能为负、必须是整数。合法返回 None。"""
+    import math
+
+    if available_cash is not None:
+        try:
+            v = float(available_cash)
+        except (TypeError, ValueError):
+            return "可用资金需要填数字（单位：元），例如 100000。"
+        if not math.isfinite(v) or v <= 0:
+            return "可用资金必须大于 0 元（例如 100000）；不填则按默认 10 万元测算。"
+    if current_holdings is not None:
+        try:
+            h = float(current_holdings)
+        except (TypeError, ValueError):
+            return "当前持仓需要填整数份数，没有持仓填 0。"
+        if not math.isfinite(h) or h < 0:
+            return "当前持仓不能为负数；没有持仓请填 0。"
+        if h != int(h):
+            return "当前持仓需要填整数份数，没有持仓填 0。"
+    return None
 
 
 def _apply_user_capital(
@@ -91,6 +137,11 @@ def run_detail(
 
     thscode = normalize_thscode(thscode)
     mode = "intraday" if mode == "intraday" else "daily"
+    requested_window_days = window_days
+
+    cap_err = validate_user_capital(available_cash, current_holdings)
+    if cap_err:
+        return {"ok": False, "error": cap_err, "error_kind": "invalid_input", "thscode": thscode, "name": thscode}
 
     name = thscode
     category = "未分类"
@@ -144,7 +195,7 @@ def run_detail(
         except SinaMinsError as e:
             return {
                 "ok": False,
-                "error": f"分时数据不可用：{e.message}。未伪造分钟数据。",
+                "error": public_error(f"分时数据不可用：{e.message}。未伪造分钟数据。"),
                 "thscode": thscode,
                 "name": name,
                 "mode": "intraday_hf",
@@ -154,7 +205,7 @@ def run_detail(
         except Exception as e:  # noqa: BLE001
             return {
                 "ok": False,
-                "error": f"分时数据拉取失败：{e}。未伪造分钟数据。",
+                "error": public_error(f"分时数据拉取失败：{e}。未伪造分钟数据。"),
                 "thscode": thscode,
                 "name": name,
                 "mode": "intraday_hf",
@@ -166,7 +217,7 @@ def run_detail(
             df, meta, w = fetch_daily_bars(thscode, start, end, use_synthetic=use_synthetic)
             warnings.extend(w)
         except Exception as e:  # noqa: BLE001
-            return {"ok": False, "error": str(e), "thscode": thscode, "name": name}
+            return {"ok": False, "error": public_error(e), "thscode": thscode, "name": name}
         data_source = "synthetic" if use_synthetic else "fuyao"
 
     assert df is not None
@@ -346,8 +397,13 @@ def run_detail(
         buf = window.get("buffer_pct") or buffer_pct_for_window(window_days)
         bd = window.get("buy_delta") or cand.delta
         sd = window.get("sell_delta") or cand.delta
+        live_cand, live_reason = build_live_candidate(
+            cand, cur_px, buy_delta=bd, sell_delta=sd, account=account, costs=costs
+        )
         config_sheet = build_config_sheet(
             cand,
+            live_candidate=(live_cand, live_reason),
+            mode_label="分时高频版" if mode == "intraday" else "日线稳健版",
             etf_name=name,
             etf_code=thscode,
             anchor_date=window["test_start"],
@@ -367,12 +423,30 @@ def run_detail(
             available_cash=available_cash,
         )
 
-        grid_profit = build_grid_profit(cand, state, costs, buy_delta=bd, sell_delta=sd)
+        # 每格利润 / 极端测算与配置单同一套：最新收盘价基准 + 重算后的每格份数与底仓；
+        # 「回测实际完成的网格来回」仍取自回测成交记录（回测锚点与回测份数）。
+        grid_profit = build_grid_profit(live_cand, state, costs, buy_delta=bd, sell_delta=sd)
+        grid_profit["basis"] = "latest_close"
+        grid_profit["backtest_quantity_per_grid"] = cand.quantity_per_grid
+        grid_profit["backtest_anchor_price"] = cand.P0
+        if grid_profit.get("ok"):
+            grid_profit["note"] = (
+                f"按配置单参数估算（基准价 = 最新收盘价 {live_cand.P0}、每格 {live_cand.quantity_per_grid} 份）："
+                + grid_profit.get("note", "")
+            )
+        if isinstance(grid_profit.get("realized"), dict):
+            grid_profit["realized"]["basis_note"] = (
+                f"回测实际来回按回测锚点 {cand.P0}、每格 {cand.quantity_per_grid} 份成交；"
+                f"上方估算按配置单最新收盘价 {live_cand.P0}、每格 {live_cand.quantity_per_grid} 份。"
+            )
+        if config_sheet.get("small_capital_warning"):
+            grid_profit["small_capital_warning"] = config_sheet["small_capital_warning"]
 
-        extreme = extreme_scenarios(cand, budget=account.budget, costs=costs)
+        extreme = extreme_scenarios(live_cand, budget=account.budget, costs=costs)
+        extreme["basis"] = "latest_close"
         extreme["assumption"] = (
-            f"以当前预算、回测网格设计（底仓 {cand.initial_inventory} 份、资金切分 {cand.n_down + cand.n_up} 笔、"
-            f"每格 {cand.quantity_per_grid} 份）为参照的理论路径"
+            f"与配置单同一套参数：基准价 = 最新收盘价 {live_cand.P0}，底仓 {live_cand.initial_inventory} 份、"
+            f"资金切分 {live_cand.n_down + live_cand.n_up} 笔、每格 {live_cand.quantity_per_grid} 份，按格线依次触价的理论路径"
         )
 
         # 手动步长：与系统同一套窗口 bars
@@ -388,9 +462,16 @@ def run_detail(
 
             bars = slice_last_trading_days(df, window["window_days"])
 
-        if manual_buy_pct is not None and manual_sell_pct is not None:
+        manual_err = None
+        if manual_buy_pct is not None or manual_sell_pct is not None or manual_slices is not None:
+            manual_err = validate_manual_inputs(manual_buy_pct, manual_sell_pct, manual_slices)
+        if manual_err:
+            manual = {"ok": False, "reason": manual_err, "error_kind": "invalid_input"}
+        elif manual_buy_pct is not None and manual_sell_pct is not None:
             slices = manual_slices if manual_slices is not None else (cand.n_down + cand.n_up)
-            if len(bars) >= 5:
+            if len(bars) < 5:
+                manual = {"ok": False, "reason": "回测窗口 K 线太少，暂时无法做手动步长对比。"}
+            else:
                 manual = compare_manual_step(
                     bars,
                     cand,
@@ -415,10 +496,12 @@ def run_detail(
                 },
             }
     else:
-        backtest_blurb = window.get("reason") or "窗口回测失败"
+        backtest_blurb = humanize_reason(window.get("reason"), account) or "窗口回测失败"
 
     per_trade = None
-    if match is not None:
+    if config_sheet is not None:
+        per_trade = config_sheet.get("quantity_per_grid")
+    elif match is not None:
         per_trade = match.quantity_per_grid
     elif window.get("ok"):
         per_trade = window["deployed"]["quantity_per_grid"]
@@ -431,8 +514,18 @@ def run_detail(
         "budget": account.budget,
         "available_cash": available_cash,
         "current_holdings": current_holdings,
+        "backtest_quantity_per_grid": match.quantity_per_grid if match is not None else None,
         "note": (
-            f"建议每笔网格交易约 {per_trade} 份。" if per_trade else "暂无每笔数量。"
+            (
+                f"建议每笔网格交易约 {per_trade} 份（与配置单一致，按最新收盘价重算）"
+                + (
+                    f"；历史回测里每笔为 {match.quantity_per_grid} 份（按回测锚点 {match.P0} 计算，仅用于历史验证）。"
+                    if match is not None and match.quantity_per_grid != per_trade
+                    else "。"
+                )
+            )
+            if per_trade
+            else "暂无每笔数量。"
         ),
     }
 
@@ -451,7 +544,14 @@ def run_detail(
             else "基于新浪免费分钟 K 线回测；深度受单次约 1970 根限制；失败时不会伪造。"
         ),
         "window_days": window.get("window_days") if window.get("ok") else window_days,
-        "requested_window_days": window_days,
+        "requested_window_days": requested_window_days,
+        "actual_window_days": window.get("window_days") if window.get("ok") else window_days,
+        "window_note": (
+            f"分时模式使用最近 {window.get('window_days') if window.get('ok') else window_days} 个交易日的分钟线"
+            f"（你选择的是 {requested_window_days} 天；分时数据深度有限，按分时常用窗口计算）。"
+            if mode == "intraday" and requested_window_days != (window.get("window_days") if window.get("ok") else window_days)
+            else None
+        ),
         "asymmetric": asymmetric,
         "settlement": account.settlement.value,
         "data_source": data_source,
@@ -494,6 +594,7 @@ def run_detail(
             "search_boundary_note": window.get("search_boundary_note"),
             "search_space": window.get("search_space"),
             "step_rationale": window.get("step_rationale"),
+            "step_floor_override": window.get("step_floor_override"),
             "atr20": window.get("atr20"),
             "atr_pct": window.get("atr_pct"),
             "atr_source": window.get("atr_source"),

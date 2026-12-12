@@ -314,13 +314,25 @@ def search_max_alpha(
     atr_label = "回测窗开始前 ATR20" if str(atr_source).startswith("pre_window") else (
         "日线 ATR20（窗前）" if str(atr_source).startswith("daily_pre_window") else "ATR20"
     )
-    step_rationale = (
-        f"步长按{atr_label}（{atr_pct:.2%}）定尺度：搜索不超过 {k_max:g} 倍 ATR"
-        f"（上限 {vol_step_max:.1%}）；最窄格价差不足 5 个最小报价单位、或单格毛利盖不住往返佣金与滑点的档位不参与。"
-        f"本次选中 {best_step:.1%}，约合 {selected_k:.2f}×ATR。"
-        if selected_k is not None
-        else f"步长按本窗口 ATR20 定尺度，上限 {k_max:g}×ATR。"
-    )
+    if used_vol_fallback or best_step > vol_step_max + 1e-12:
+        # 2×ATR 低于费用 / 最小跳数下限：不再写「上限 X%」与「选中 Y%」自相矛盾
+        min_feasible = min((float(r["base_step"]) for r in evaluated), default=best_step)
+        step_rationale = (
+            f"该标的波动极低：{atr_label} 仅 {atr_pct:.2%}，{k_max:g}×ATR 约 {vol_step_max:.2%}，"
+            f"低于能覆盖往返手续费与 5 个最小报价单位的最小步长（本窗口约 {min_feasible:.1%}），"
+            f"故不再按 ATR 设上限，改为在能覆盖手续费的步长里搜索；本次选中 {best_step:.1%}。"
+            "这类标的网格成交机会少，单格利润主要被费用下限决定，请谨慎参考。"
+        )
+        boundary = None
+        boundary_note = None
+    elif selected_k is not None:
+        step_rationale = (
+            f"步长按{atr_label}（{atr_pct:.2%}）定尺度：搜索不超过 {k_max:g} 倍 ATR"
+            f"（上限 {vol_step_max:.1%}）；最窄格价差不足 5 个最小报价单位、或单格毛利盖不住往返佣金与滑点的档位不参与。"
+            f"本次选中 {best_step:.1%}，约合 {selected_k:.2f}×ATR。"
+        )
+    else:
+        step_rationale = f"步长按本窗口 ATR20 定尺度，上限 {k_max:g}×ATR。"
 
     return {
         "ok": True,
@@ -347,6 +359,7 @@ def search_max_alpha(
         "vol_step_max": round(vol_step_max, 6),
         "selected_k": None if selected_k is None else round(float(selected_k), 4),
         "step_rationale": step_rationale,
+        "step_floor_override": bool(used_vol_fallback or best_step > vol_step_max + 1e-12),
         "selection_rule": "max_alpha_in_window_atr_scaled",
         "selection_note": (
             "在回测窗口内按中性情景（O-H-L-C 与 O-L-H-C 双路径平均）比较候选；成交价计入每笔 1 跳滑点。"

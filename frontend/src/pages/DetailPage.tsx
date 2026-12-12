@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { copyText, COPY_FAIL_HINT } from '@/lib/clipboard'
 import { DEFAULT_WINDOW, homeHref, parseMode, parseWindow, type Mode } from '@/lib/modeUrl'
 import { axisDateLabel, dateOnly } from '@/lib/dateLabel'
@@ -28,6 +28,13 @@ export function DetailPage() {
   const [asymmetric, setAsymmetric] = useState(false)
   const [availableCash, setAvailableCash] = useState('100000')
   const [holdings, setHoldings] = useState('0')
+  const [inputError, setInputError] = useState<string | null>(null)
+  const [manualError, setManualError] = useState<string | null>(null)
+  const [holdingsResetNote, setHoldingsResetNote] = useState<string | null>(null)
+  const navigate = useNavigate()
+  // 搜索新代码成功后会同步网址（/detail/:code）；跳过由此触发的那一次自动重算
+  const skipParamLoad = useRef<string | null>(null)
+  const bareCode = (c: string | undefined | null) => String(c || '').trim().toUpperCase().split('.')[0]
 
   useEffect(() => {
     if (paramCode) setCode(paramCode)
@@ -43,29 +50,88 @@ export function DetailPage() {
   }, [])
 
   const load = async (opts?: { manual?: boolean; force?: boolean; mode?: Mode; windowDays?: number; code?: string }) => {
-    setLoading(true)
     setError(null)
+    setInputError(null)
+    if (opts?.manual) setManualError(null)
+    const reqCode = (opts?.code ?? code).trim().toUpperCase()
+    if (!/^\d{6}(\.(SH|SZ))?$/.test(reqCode)) {
+      setInputError('请输入 6 位 ETF 代码，可带市场后缀（如 510300 或 510300.SH）。')
+      return
+    }
+    // 输入校验：不再把 0 当 10 万、不再吞掉负数
+    const cashStr = availableCash.trim()
+    const cashNum = cashStr === '' ? null : Number(cashStr)
+    if (cashNum !== null && (!Number.isFinite(cashNum) || cashNum <= 0)) {
+      setInputError('可用资金必须大于 0 元（例如 100000）；不填则按默认 10 万元测算。')
+      return
+    }
+    // 换了标的：上一只的持仓份数不适用，自动清零
+    const switched = !!data?.thscode && bareCode(data.thscode) !== bareCode(reqCode)
+    let holdStr = holdings.trim()
+    if (switched && holdStr !== '' && holdStr !== '0') {
+      holdStr = '0'
+      setHoldings('0')
+      setHoldingsResetNote(`已切换到 ${reqCode}，上一只 ETF 的当前持仓已重置为 0（如有该标的持仓请重新填写）。`)
+    } else if (switched) {
+      setHoldingsResetNote(null)
+    }
+    const holdNum = holdStr === '' ? null : Number(holdStr)
+    if (holdNum !== null && (!Number.isFinite(holdNum) || holdNum < 0 || !Number.isInteger(holdNum))) {
+      setInputError('当前持仓需填 0 或正整数份数（没有持仓填 0），不能为负数或小数。')
+      return
+    }
+    let manualBody: any = null
+    if (opts?.manual) {
+      const b = Number(buyPct)
+      const s = Number(sellPct)
+      const bad = (v: number) => !Number.isFinite(v) || v < 0.2 || v > 30
+      if (buyPct.trim() === '' || sellPct.trim() === '' || bad(b) || bad(s)) {
+        setManualError('买入 / 卖出步长需在 0.2% ~ 30% 之间（填数字即可，例如 3 表示 3%）。')
+        return
+      }
+      manualBody = { manual_buy_pct: b, manual_sell_pct: s }
+      if (slices.trim() !== '') {
+        const n = Number(slices)
+        if (!Number.isInteger(n) || n < 2 || n > 60) {
+          setManualError('切分笔数需填 2 ~ 60 的整数（上下各至少 1 格）；留空则用系统切分笔数。')
+          return
+        }
+        manualBody.manual_slices = n
+      }
+    }
+    setLoading(true)
     try {
       const body: any = {
-        thscode: (opts?.code ?? code).trim().toUpperCase(),
+        thscode: reqCode,
         window_days: opts?.windowDays ?? windowDays,
         use_synthetic: useSynthetic,
         mode: opts?.mode ?? mode,
         asymmetric,
         minute_scale: 5,
         force_refresh: !!opts?.force,
-        available_cash: availableCash ? Number(availableCash) : null,
-        current_holdings: holdings !== '' ? Number(holdings) : null,
+        available_cash: cashNum,
+        current_holdings: holdNum,
       }
-      if (opts?.manual && buyPct && sellPct) {
-        body.manual_buy_pct = Number(buyPct)
-        body.manual_sell_pct = Number(sellPct)
-        if (slices) body.manual_slices = Number(slices)
-      }
+      if (manualBody) Object.assign(body, manualBody)
       const r = await fetchProductDetail(body)
-      if (!r.ok) throw new Error(r.error || '加载失败')
+      if (!r.ok) {
+        // 失败时不再挂着上一只 ETF 的评测卡片
+        setData(null)
+        throw new Error(r.error || '加载失败')
+      }
       setData(r)
-      if (r.thscode) setCode(String(r.thscode))
+      if (r.thscode) {
+        setCode(String(r.thscode))
+        // 同步网址：/detail/{code}?mode=…&w=…
+        if (String(r.thscode) !== paramCode) {
+          skipParamLoad.current = String(r.thscode)
+          const q = new URLSearchParams(sp)
+          q.set('mode', opts?.mode ?? mode)
+          q.set('w', String(opts?.windowDays ?? windowDays))
+          navigate(`/detail/${encodeURIComponent(String(r.thscode))}?${q.toString()}`, { replace: true })
+        }
+      }
+      if (opts?.manual && r.manual_step && r.manual_step.ok === false) setManualError(r.manual_step.reason || '手动测算失败')
       if (r.manual_step?.system_defaults && !buyPct) {
         setBuyPct(String(r.manual_step.system_defaults.buy_pct))
         setSellPct(String(r.manual_step.system_defaults.sell_pct))
@@ -80,7 +146,11 @@ export function DetailPage() {
 
   useEffect(() => {
     if (!ready) return
-    load()
+    if (skipParamLoad.current && paramCode === skipParamLoad.current) {
+      skipParamLoad.current = null
+      return
+    }
+    load({ code: paramCode || code })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, paramCode])
 
@@ -398,7 +468,15 @@ export function DetailPage() {
         <div className="flex flex-wrap gap-2 items-end">
           <div className="flex-1 min-w-[140px]">
             <label className="xh-label">ETF 代码</label>
-            <input className="xh-input" value={code} onChange={(e) => setCode(e.target.value)} placeholder="输入 6 位代码，如 159915" />
+            <input
+              className="xh-input"
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !loading) load({ force: true })
+              }}
+              placeholder="输入 6 位代码，如 159915"
+            />
           </div>
           <div>
             <label className="xh-label">模式</label>
@@ -434,11 +512,11 @@ export function DetailPage() {
           </div>
           <div>
             <label className="xh-label">可用资金</label>
-            <input className="xh-input" value={availableCash} onChange={(e) => setAvailableCash(e.target.value)} />
+            <input className="xh-input" inputMode="decimal" value={availableCash} onChange={(e) => setAvailableCash(e.target.value)} />
           </div>
           <div>
             <label className="xh-label">当前持仓(股)</label>
-            <input className="xh-input" value={holdings} onChange={(e) => setHoldings(e.target.value)} />
+            <input className="xh-input" inputMode="numeric" value={holdings} onChange={(e) => { setHoldings(e.target.value); setHoldingsResetNote(null) }} />
           </div>
           <button className="xh-btn" disabled={loading} onClick={() => load({ force: true })}>
             {loading ? '计算中…' : '生成方案'}
@@ -448,7 +526,10 @@ export function DetailPage() {
             ← 返回榜单
           </Link>
         </div>
-        {error && <div className="mt-2 text-sm text-red-600">{error}</div>}
+        {inputError && <div className="mt-2 text-sm text-red-600 font-semibold" data-testid="input-error">{inputError}</div>}
+        {error && <div className="mt-2 text-sm text-red-600" data-testid="load-error">{error}</div>}
+        {holdingsResetNote && <div className="mt-2 text-[12px] text-amber-700">{holdingsResetNote}</div>}
+        {data?.window_note && <p className="mt-2 text-[12px] text-stone-600">{data.window_note}</p>}
         {data?.intraday_note && <p className="mt-2 text-[12px] text-amber-800 bg-amber-50 border border-amber-100 rounded-lg px-3 py-2">{data.intraday_note}</p>}
       </section>
 
@@ -458,7 +539,7 @@ export function DetailPage() {
           <section className="xh-card overflow-hidden xh-sheet">
             <div className="bg-gradient-to-r from-orange-500 to-rose-500 px-4 py-2.5 text-white text-[13px] font-semibold flex items-center justify-between">
               <span>网格适用性评测</span>
-              <span className="text-orange-100 text-[11px]">{data.is_synthetic ? '示例数据' : '扶摇真实数据'}</span>
+              <span className="text-orange-100 text-[11px]">{data.is_synthetic ? '示例数据' : '真实行情数据'}</span>
             </div>
             <div className="p-4 flex gap-4 items-start">
               <div className={`shrink-0 w-[88px] h-[88px] rounded-full bg-gradient-to-br ${scoreColor} p-[3px] shadow-lg shadow-orange-200/50`}>
@@ -490,9 +571,11 @@ export function DetailPage() {
                   {data.window_meta?.atr_pct != null
                     ? ` · 窗前 ATR20 ${(Number(data.window_meta.atr_pct) * 100).toFixed(2)}%`
                     : ''}
-                  {data.window_meta?.selected_k != null
-                    ? ` · 约 ${Number(data.window_meta.selected_k).toFixed(2)}×ATR`
-                    : ''}
+                  {data.window_meta?.step_floor_override
+                    ? ' · 步长由手续费下限决定（波动极低）'
+                    : data.window_meta?.selected_k != null
+                      ? ` · 约 ${Number(data.window_meta.selected_k).toFixed(2)}×ATR`
+                      : ''}
                 </div>
                 {data.window_meta?.step_rationale && (
                   <p className="text-[11px] text-stone-500 mt-1 leading-relaxed">{data.window_meta.step_rationale}</p>
@@ -679,7 +762,7 @@ export function DetailPage() {
                   <h2 className="text-[16px] font-bold text-stone-900">{cs.title || '网格配置单'}</h2>
                   <div className="text-[11px] text-orange-700 mt-0.5">{cs.framing}</div>
                 </div>
-                <button className="xh-btn" onClick={copySheet}>
+                <button className="xh-btn shrink-0 whitespace-nowrap" onClick={copySheet}>
                   {copied === 'ok' ? '已复制' : copied === 'fail' ? '复制失败' : '一键复制'}
                 </button>
               </div>
@@ -754,7 +837,15 @@ export function DetailPage() {
                 {cs.holdings && (
                   <SheetRow k="你当前持仓" v={`${cs.holdings.user_holdings} 份 · ${cs.holdings.label}`} emphasis />
                 )}
+                {cs.max_position != null && (
+                  <SheetRow k="最大持仓(建议)" v={`${cs.max_position} 份`} />
+                )}
                 {cs.cash_plan && <SheetRow k="资金核算" v={cs.cash_plan.note} />}
+                {cs.small_capital_warning?.text && (
+                  <div className="my-2 rounded-lg bg-rose-50 border border-rose-100 px-3 py-2 text-[12px] text-rose-700 leading-relaxed" data-testid="small-cap-warning">
+                    {cs.small_capital_warning.text}
+                  </div>
+                )}
                 <SheetRow
                   k="价格波动区间"
                   v={`${cs.price_band.band_low} ~ ${cs.price_band.band_high}`}
@@ -888,8 +979,12 @@ export function DetailPage() {
                 </table>
               </div>
             )}
-            {data.manual_step && data.manual_step.ok === false && (
-              <div className="text-sm text-red-600 mt-2">{data.manual_step.reason}</div>
+            {manualError ? (
+              <div className="text-sm text-red-600 mt-2 font-semibold" data-testid="manual-error">{manualError}</div>
+            ) : (
+              data.manual_step && data.manual_step.ok === false && (
+                <div className="text-sm text-red-600 mt-2">{data.manual_step.reason}</div>
+              )
             )}
           </section>
 
@@ -1008,14 +1103,14 @@ function GridProfit({ gp }: { gp: any }) {
   const sameRange = Math.abs(gp.net_max - gp.net_min) < 0.005
   return (
     <div className="mx-4 mb-3 rounded-xl border border-emerald-100 bg-emerald-50/40 p-3" data-testid="grid-profit">
-      <div className="text-[14px] font-bold text-stone-900">每格利润（按回测网格参数估算）</div>
+      <div className="text-[14px] font-bold text-stone-900">每格利润（按配置单参数估算）</div>
       <div className="mt-1.5 text-[13px] text-stone-700 leading-relaxed">
         在 <span className="font-semibold">{a.buy_price}</span> 买入、<span className="font-semibold">{a.sell_price}</span> 卖出{' '}
         {Number(gp.quantity_per_grid).toLocaleString()} 份：毛利润约 {money(a.gross)} 元，扣买入佣金 {money(a.fee_buy)} 元、卖出佣金{' '}
         {money(a.fee_sell)} 元后（成交价已按买卖各 1 跳滑点计），<span className="font-bold text-emerald-700">每格净利润约 {money(a.net)} 元（已扣费）</span>。
       </div>
       <div className="mt-1 text-[12px] text-stone-600 leading-relaxed">
-        这一格是回测波段基准价 {gp.anchor_price} 附近的一格。
+        这一格是配置单波段基准价 {gp.anchor_price}（最新收盘价）附近的一格，每格份数与上方配置单一致。
         {gp.asymmetric
           ? `非对称网格：买入步长 ${pctStr(gp.buy_delta)}、卖出步长 ${pctStr(gp.sell_delta)}，按相邻两条网格线的实际价差计算。`
           : `步长 ${pctStr(gp.buy_delta)}，按百分比。`}
@@ -1060,7 +1155,7 @@ function GridProfit({ gp }: { gp: any }) {
           {rz.initial_inventory_sells
             ? ` 初始底仓卖出 ${rz.initial_inventory_sells} 次（净利润合计 ${money(rz.initial_inventory_net_total)} 元），没有对应的网格买入，不计入网格来回。`
             : ''}
-          <div className="text-[11px] text-stone-400 mt-0.5">{rz.note}</div>
+          <div className="text-[11px] text-stone-400 mt-0.5">{rz.note}{rz.basis_note ? ' ' + rz.basis_note : ''}</div>
         </div>
       )}
       <div className="text-[11px] text-stone-400 mt-1.5 leading-relaxed">{gp.note}</div>
@@ -1217,7 +1312,7 @@ function OosValidation({ oos }: { oos: any }) {
                     <td className="whitespace-nowrap">{k}</td>
                     <td>{isPct ? pct(a) : a ?? '—'}</td>
                     <td className="font-semibold">{isPct ? pct(b) : b ?? '—'}</td>
-                    <td className="text-stone-500">
+                    <td className="text-stone-500 whitespace-nowrap">
                       {a == null || b == null ? '—' : isPct ? `${((b - a) * 100).toFixed(2)} 个百分点` : `${Number(b) - Number(a)}`}
                     </td>
                   </tr>

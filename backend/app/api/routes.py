@@ -6,8 +6,10 @@ from pathlib import Path
 from typing import Any
 
 import io
+import os
+import re
 import zipfile
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -29,6 +31,32 @@ from backend.app.data.fuyao import (
 )
 
 router = APIRouter(prefix="/api")
+
+# 内部研究 / 扫描 / 结果下载接口：公开看板只暴露 /api/product/*、/api/health 与只读的 /api/settings/defaults。
+# 本地研究时设 ENABLE_INTERNAL_ENDPOINTS=1 才开放；默认对外一律 404。
+_DIRNAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def internal_endpoints_enabled() -> bool:
+    return os.getenv("ENABLE_INTERNAL_ENDPOINTS", "0") == "1"
+
+
+def require_internal() -> None:
+    if not internal_endpoints_enabled():
+        raise HTTPException(404, "Not Found")
+
+
+def safe_result_dir(dirname: str) -> Path:
+    """校验结果目录名：仅字母数字下划线连字符，且解析后必须仍在 RESULTS_ROOT 内。"""
+    if not isinstance(dirname, str) or not _DIRNAME_RE.fullmatch(dirname):
+        raise HTTPException(400, "结果目录名不合法")
+    root = RESULTS_ROOT.resolve()
+    folder = (root / dirname).resolve()
+    if not folder.is_relative_to(root) or folder == root:
+        raise HTTPException(400, "结果目录名不合法")
+    return folder
+
+_internal = [Depends(require_internal)]
 
 
 class ResearchRequest(BaseModel):
@@ -55,7 +83,7 @@ def health() -> dict[str, str]:
     return {"status": "ok", "service": "etf-grid-dashboard"}
 
 
-@router.post("/research/run")
+@router.post("/research/run", dependencies=_internal)
 def api_run_research(req: ResearchRequest) -> dict[str, Any]:
     from backend.app.domain.config import SettlementRule
 
@@ -105,7 +133,7 @@ def api_run_research(req: ResearchRequest) -> dict[str, Any]:
     return result
 
 
-@router.get("/results")
+@router.get("/results", dependencies=_internal)
 def list_results() -> dict[str, Any]:
     RESULTS_ROOT.mkdir(parents=True, exist_ok=True)
     items = []
@@ -127,17 +155,17 @@ def list_results() -> dict[str, Any]:
     return {"items": items}
 
 
-@router.get("/results/{dirname}")
+@router.get("/results/{dirname}", dependencies=_internal)
 def get_result(dirname: str) -> dict[str, Any]:
-    path = RESULTS_ROOT / dirname / "research_result.json"
+    path = safe_result_dir(dirname) / "research_result.json"
     if not path.exists():
         raise HTTPException(404, "结果不存在")
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-@router.get("/results/{dirname}/download/json")
+@router.get("/results/{dirname}/download/json", dependencies=_internal)
 def download_result_json(dirname: str):
-    path = RESULTS_ROOT / dirname / "research_result.json"
+    path = safe_result_dir(dirname) / "research_result.json"
     if not path.exists():
         raise HTTPException(404, "结果不存在")
     return FileResponse(
@@ -147,15 +175,15 @@ def download_result_json(dirname: str):
     )
 
 
-@router.get("/results/{dirname}/download/zip")
+@router.get("/results/{dirname}/download/zip", dependencies=_internal)
 def download_result_zip(dirname: str):
-    folder = RESULTS_ROOT / dirname
+    folder = safe_result_dir(dirname)
     if not folder.exists() or not folder.is_dir():
         raise HTTPException(404, "结果目录不存在")
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for f in folder.rglob("*"):
-            if f.is_file():
+            if f.is_file() and not f.is_symlink() and f.resolve().is_relative_to(folder):
                 zf.write(f, arcname=str(f.relative_to(folder)))
     buf.seek(0)
     return StreamingResponse(
@@ -204,7 +232,7 @@ class ScanRequest(BaseModel):
     thscodes: list[str] | None = None
 
 
-@router.get("/scan/universe")
+@router.get("/scan/universe", dependencies=_internal)
 def api_scan_universe() -> dict[str, Any]:
     from backend.app.scan.universe import load_universe
     from backend.app.scan.weights import SCORE_WEIGHTS
@@ -218,7 +246,7 @@ def api_scan_universe() -> dict[str, Any]:
     }
 
 
-@router.post("/scan/run")
+@router.post("/scan/run", dependencies=_internal)
 def api_run_scan(req: ScanRequest) -> dict[str, Any]:
     from backend.app.domain.config import SettlementRule
     from backend.app.scan.runner import run_scan
@@ -270,7 +298,7 @@ class ProductHomeRequest(BaseModel):
     settlement: str = "T+1"
     net_margin_lambda: float = 0.0
     slippage_ticks: int = Field(1, ge=0, le=20, description="每笔成交价滑点跳数（0.001 元/跳）")
-    thscodes: list[str] | None = None
+    thscodes: list[str] | None = Field(None, max_length=200)
     mode: str = Field("daily", description="daily | intraday")
     asymmetric: bool = False
     minute_scale: int = Field(5, description="分时 K 线分钟周期，默认 5")

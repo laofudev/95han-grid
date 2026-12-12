@@ -81,7 +81,8 @@ def test_cache_hit_same_params_and_miss_on_param_change(cache_dir, monkeypatch):
     # 参数不同 → 不命中
     result_cache.cached_call("home", {"window_days": 30}, compute, mode="daily")
     assert calls["n"] == 2
-    # 强制刷新 → 重算
+    # 强制刷新 → 重算（关闭 t79 的防刷冷却；冷却行为见 test_t79_security_and_fixes）
+    monkeypatch.setattr(result_cache, "FORCE_REFRESH_COOLDOWN_SEC", 0)
     r3 = result_cache.cached_call("home", {"window_days": 90}, compute, mode="daily", force_refresh=True)
     assert calls["n"] == 3 and r3["from_cache"] is False
 

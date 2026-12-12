@@ -223,7 +223,7 @@ export function HomePage() {
           {data && (
             <>
               <span className={`badge ${data.is_synthetic ? 'warn' : 'ok'}`}>
-                {data.is_synthetic ? '示例数据' : data.mode === 'intraday_hf' ? '新浪分钟线' : '扶摇真实数据'}
+                {data.is_synthetic ? '示例数据' : data.mode === 'intraday_hf' ? '新浪分钟线' : '真实行情数据'}
               </span>
               <span className="badge info">{data.period_label}</span>
               <span className="badge info">共 {data.universe_count} 只</span>
@@ -260,8 +260,8 @@ export function HomePage() {
               <div className="text-stone-600 text-sm font-semibold">正在拉取行情并回测…（已等待 {elapsed} 秒）</div>
               <div className="mt-2 text-[12px] text-stone-400 leading-relaxed max-w-md">
                 {mode === 'daily'
-                  ? '有缓存时几秒内打开；服务刚启动、换日或 15:05 收盘后第一次打开需要把扫描池全部重算一遍，日线约需 3～6 分钟，请保持页面打开，不用反复刷新。'
-                  : '分时模式需要逐只拉取分钟线并重算，全部标的约需 6～15 分钟，请保持页面打开。'}
+                  ? '有缓存时几秒内打开；服务刚启动、换日或 15:05 收盘后第一次打开需要把扫描池全部重算一遍，日线 30/90 天一般约需 3～6 分钟，日线 365 天可能超过 6 分钟（实测冷启动可达 10 分钟左右），请保持页面打开，不用反复刷新。'
+                  : '分时模式需要逐只拉取分钟线并重算，全部标的冷启动可能需要 6～15 分钟甚至更久，请保持页面打开。'}
               </div>
             </div>
           </div>

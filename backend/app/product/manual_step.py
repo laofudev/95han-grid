@@ -24,6 +24,67 @@ import uuid
 # 回测里靠跳空开盘价「捡」到的利润在实盘不可复现（过拟合）。
 MIN_STEP_TICKS = 5
 
+# 手动步长输入范围
+MANUAL_STEP_MIN_PCT = 0.2
+MANUAL_STEP_MAX_PCT = 30.0
+MANUAL_SLICES_MIN = 2
+MANUAL_SLICES_MAX = 60
+
+
+def validate_manual_inputs(
+    buy_pct: Optional[float], sell_pct: Optional[float], slices: Optional[float]
+) -> Optional[str]:
+    """校验手动步长输入；合法返回 None，否则返回直白的中文提示（不再静默改值）。"""
+    import math
+
+    for label, v in (("买入步长", buy_pct), ("卖出步长", sell_pct)):
+        if v is None:
+            return f"请填写{label}（%）。"
+        try:
+            fv = float(v)
+        except (TypeError, ValueError):
+            return f"{label}需要填数字（单位 %），例如 3 表示 3%。"
+        if not math.isfinite(fv) or fv < MANUAL_STEP_MIN_PCT or fv > MANUAL_STEP_MAX_PCT:
+            return (
+                f"{label}需在 {MANUAL_STEP_MIN_PCT:g}% ~ {MANUAL_STEP_MAX_PCT:g}% 之间（填数字即可，例如 3 表示 3%），"
+                f"当前填的是 {v}。"
+            )
+    if slices is not None:
+        try:
+            fs = float(slices)
+        except (TypeError, ValueError):
+            return "切分笔数需要填整数，例如 10；留空则用系统切分笔数。"
+        if not math.isfinite(fs) or fs != int(fs):
+            return "切分笔数需要填整数，例如 10；留空则用系统切分笔数。"
+        if fs < MANUAL_SLICES_MIN or fs > MANUAL_SLICES_MAX:
+            return f"切分笔数需在 {MANUAL_SLICES_MIN} ~ {MANUAL_SLICES_MAX} 笔之间（上下各至少 1 格），当前填的是 {int(fs)}。"
+    return None
+
+
+def humanize_reason(reason: Optional[str], account: Optional[AccountConfig] = None) -> Optional[str]:
+    """把可行性检查的内部原因改写成用户能看懂的大白话。"""
+    if not reason:
+        return reason
+    r = str(reason)
+    lot = account.lot_size if account is not None else 100
+    if "每格份额不足" in r or "连续上限" in r:
+        return (
+            f"可用资金偏小，扣除预留资金后不足以按 {lot} 份整数倍切分网格，"
+            "请提高可用资金、减少切分笔数，或换单价更低的 ETF。"
+        )
+    if "相邻格净循环收益不足" in r:
+        return "步长太窄或每格份数太少，一格的价差盖不住买卖两边佣金和滑点，请放宽步长或提高可用资金。"
+    if "最窄格价差" in r:
+        return "步长太窄：相邻两格价差不足 5 个最小报价单位（低价 ETF 尤其明显），1 跳滑点就会吃掉大部分利润，请放宽步长。"
+    if "格线重复" in r or "非严格递增" in r:
+        return "步长太窄：按 0.001 元取整后相邻格线重叠，请放宽步长。"
+    if "无可行网格参数" in r:
+        return (
+            f"当前资金与费用条件下找不到可行的网格：可用资金偏小时，扣除预留资金后不足以按 {lot} 份整数倍切分网格，"
+            "或一格价差盖不住佣金。请提高可用资金，或换单价更低 / 波动更大的 ETF。"
+        )
+    return r
+
 
 def build_manual_candidate(
     P0: float,
@@ -159,15 +220,15 @@ def compare_manual_step(
     if not manual.feasible:
         return {
             "ok": False,
-            "reason": manual.rejection_reason,
+            "reason": humanize_reason(manual.rejection_reason, account),
             "manual": None,
             "system": _pack_run(None, system_cand, None),
         }
 
     # 系统
-    s_states, s_metrics, _, _ = run_three_scenarios(bars, system_cand, costs, account)
+    s_states, s_metrics, _, s_amb = run_three_scenarios(bars, system_cand, costs, account, compute_ambiguity=False)
     # 手动
-    m_states, m_metrics, _, _ = run_three_scenarios(bars, manual, costs, account)
+    m_states, m_metrics, _, m_amb = run_three_scenarios(bars, manual, costs, account, compute_ambiguity=False)
 
     prices = [float(x) for x in bars["close"].tolist()]
     s_prod = product_return_metrics(s_states["neutral"], s_metrics["neutral"].buy_hold_final)
@@ -184,7 +245,7 @@ def compare_manual_step(
             "n_slices": system_cand.n_down + system_cand.n_up,
             "quantity_per_grid": system_cand.quantity_per_grid,
             "metrics": s_prod,
-            "trade_count": len([f for f in s_states["neutral"].fills if f.reason != "init"]),
+            "trade_count": _dual_path_trades(s_amb, s_states),
             "completed_cycles": s_states["neutral"].completed_cycles,
         },
         "manual": {
@@ -197,12 +258,24 @@ def compare_manual_step(
             "quantity_per_grid": manual.quantity_per_grid,
             "lines": manual.lines,
             "metrics": m_prod,
-            "trade_count": len([f for f in m_states["neutral"].fills if f.reason != "init"]),
+            "trade_count": _dual_path_trades(m_amb, m_states),
             "completed_cycles": m_states["neutral"].completed_cycles,
             "feasible": True,
         },
         "benchmark_return": s_prod.get("benchmark_return"),
     }
+
+
+def _dual_path_trades(amb: dict, states: dict) -> int:
+    """中性口径是双路径平均（无逐笔成交，fills 为空），交易次数取两条路径成交笔数的平均（不含初始底仓）。"""
+    meta = (amb or {}).get("neutral_dual_path") or {}
+    avg = meta.get("trade_count_avg")
+    if avg is not None:
+        return int(round(float(avg)))
+    disp = states.get("neutral_display")
+    if disp is not None:
+        return len([f for f in disp.fills if f.reason != "init"])
+    return 0
 
 
 def _pack_run(state, cand, prod):

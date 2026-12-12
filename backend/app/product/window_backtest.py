@@ -363,6 +363,7 @@ def run_product_window(
         "search_boundary_note": search.get("search_boundary_note"),
         "search_space": search.get("search_space"),
         "step_rationale": search.get("step_rationale"),
+        "step_floor_override": search.get("step_floor_override"),
         "atr20": search.get("atr20"),
         "atr_pct": search.get("atr_pct"),
         "atr_source": search.get("atr_source"),

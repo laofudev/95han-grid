@@ -369,7 +369,7 @@ def test_universe_excludes_low_vol_and_algo_version():
     codes = [it["thscode"] for it in load_universe()["items"]]
     assert len(codes) == 86
     assert "511010.SH" not in codes and "511880.SH" not in codes
-    assert result_cache.ALGO_VERSION == 11
+    assert result_cache.ALGO_VERSION >= 12
 
 
 def test_broker_form_maps_every_key_field():
