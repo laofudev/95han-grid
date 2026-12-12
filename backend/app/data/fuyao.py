@@ -309,6 +309,8 @@ def fetch_daily_bars(
             warnings.extend(meta.get("warnings", []))
             cached.attrs["raw_sha256"] = dataframe_sha256(cached)
             return cached, "fuyao", warnings
+        if meta.get("stale_reason") == "intraday_partial_bar":
+            warnings.append("本地日线缓存写于盘中（可能含未收盘的当日 K 线），已过收盘时间，重新拉取完整日线。")
 
     transport = transport or _http_get
     today = today or beijing_today()
@@ -498,6 +500,8 @@ def fetch_daily_bars_batch(
                     warnings.extend(meta["warnings"])
                 warnings.append(f"使用本地缓存：{code_u}")
                 continue
+            if meta.get("stale_reason") == "intraday_partial_bar":
+                warnings.append(f"{code_u} 盘中写入的日线缓存已过收盘时间，重新拉取。")
         missing.append(code_u)
 
     if not missing:

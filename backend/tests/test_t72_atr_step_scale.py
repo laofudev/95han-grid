@@ -122,8 +122,8 @@ def test_product_window_exposes_step_rationale_and_keeps_t69():
     assert r.get("atr_pct") is not None
     assert r.get("vol_step_max") is not None
     assert r["buy_delta"] <= float(r["vol_step_max"]) + 1e-9
-    # 预热 ATR 优先
-    assert r.get("atr_source") in {"provided", "window_pre_last", "fallback_2pct"}
+    # t75：步长尺度改用回测窗开始前的 ATR20（无前视）
+    assert r.get("atr_source") == "pre_window_atr20"
     assert (r.get("neutral_path") or {}).get("method") in {
         None,
         "dual_path_average",

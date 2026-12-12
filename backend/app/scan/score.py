@@ -119,7 +119,10 @@ def score_etf(
         reasons.append(f"最近路径更像震荡（均值 ER≈{mean_er:.2f}）")
 
     if oos_ret is not None:
-        reasons.append(f"最近样本外中性情景净收益 {oos_ret:+.2%}")
+        if evidence.get("oos_source") == "same_rule_prev_window":
+            reasons.append(f"同口径样本外（前窗选参 → 本窗验证）全账户收益 {oos_ret:+.2%}")
+        else:
+            reasons.append(f"最近样本外中性情景净收益 {oos_ret:+.2%}")
     if mdd is not None:
         reasons.append(f"样本外最大回撤 {mdd:.2%}")
     if oob is not None and oob >= 0.4:

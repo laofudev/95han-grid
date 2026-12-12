@@ -18,7 +18,7 @@ from backend.app.product.delivery import build_delivery_sheet
 from backend.app.product.grid_profit import build_grid_profit
 from backend.app.product.extreme import extreme_scenarios
 from backend.app.product.manual_step import compare_manual_step
-from backend.app.product.settlement_infer import infer_settlement
+from backend.app.product.settlement_infer import resolve_settlement
 from backend.app.product.window_backtest import run_product_window
 from backend.app.scan.hard_gates import check_hard_gates
 from backend.app.scan.recent_state import compute_recent_state
@@ -108,11 +108,8 @@ def run_detail(
         except Exception:
             pass
 
-    # 交收：用户未强制时按类别推断
-    if account.settlement == SettlementRule.T1:
-        inferred = infer_settlement(category, thscode)
-        if inferred != account.settlement and mode == "intraday":
-            account = account.model_copy(update={"settlement": inferred})
+    # 交收：用户未强制时按品种推断（日线 / 分时统一；跨境、商品、债券等为 T+0）
+    account = resolve_settlement(account, category, thscode)
 
     account = _apply_user_capital(
         account, available_cash=available_cash, current_holdings=current_holdings
@@ -184,6 +181,18 @@ def run_detail(
             "warnings": warnings,
         }
 
+    window = run_product_window(
+        df,
+        account,
+        costs,
+        space,
+        window_days=window_days,
+        asymmetric=asymmetric,
+        bar_unit=bar_unit,
+        with_oos=True,
+    )
+    oos_block = window.get("oos") if window.get("ok") else None
+
     # 适用性评分：日线用原扫描证据；分时用 Alpha/震荡次数近似（标明为我们的近似）
     scored = None
     score_100 = None
@@ -195,6 +204,7 @@ def run_detail(
         hard = check_hard_gates(df, account, costs, space)
         recent = compute_recent_state(df)
         evidence = evaluate_recent_oos(df, account, costs, space, oos_days=max(window_days, 63))
+        evidence = _patch_evidence_with_same_rule_oos(evidence, oos_block)
         scored = score_etf(
             hard_passed=hard.passed, hard_reasons=hard.reasons, recent=recent, evidence=evidence
         )
@@ -202,7 +212,9 @@ def run_detail(
         score_comment = _score_label(scored["score"])
         suitability_framing = (
             "评分由公开权重的子项加权得到；分数高只说明最近研究窗口更像震荡、网格证据更好，"
-            "不是稳赚承诺。手册未公开其评分公式，本评分是我们的研究近似。"
+            "不是收益承诺。手册未公开其评分公式，本评分是我们的研究近似。"
+            "「样本外净收益」「样本外回撤控制」两项取自下方同口径样本外验证（前窗选参 → 本窗验证），"
+            "与页面展示的网格参数是同一套选参规则。"
         )
         for key, comp in (scored.get("components") or {}).items():
             components_display.append(
@@ -230,16 +242,6 @@ def run_detail(
 
     chip = estimate_chip_center(df if mode == "daily" else _daily_agg(df), lookback=60)
 
-    window = run_product_window(
-        df,
-        account,
-        costs,
-        space,
-        window_days=window_days,
-        asymmetric=asymmetric,
-        bar_unit=bar_unit,
-    )
-
     # —— 统一参数：全部来自 window 选中的 candidate ——
     config_sheet = None
     extreme = None
@@ -258,12 +260,19 @@ def run_detail(
         util = pm["capital_utilization"]
         alpha = pm["alpha"]
         trades = window.get("trade_count") or len(window.get("fills") or [])
+        gnc = pm.get("grid_net_contribution")
+        heff = pm.get("holding_effect")
+        split_txt = (
+            f"其中仓位效应（少持仓抗跌 / 少涨）{heff:+.2%}、网格操作净贡献 {gnc:+.2%}；"
+            if gnc is not None and heff is not None
+            else ""
+        )
         backtest_blurb = (
             f"在约 {window['window_days']} 个{'交易日' if mode == 'daily' else '交易日（分钟线）'}窗口内，"
-            f"资金利用率约 {util:.1%} 时，网格全账户收益 {pm['full_account_return']:+.2%}，"
-            f"相对满仓持有超额（Alpha）{alpha:+.2%}；约 {trades} 笔；"
+            f"峰值资金利用率约 {util:.1%} 时，网格全账户收益 {pm['full_account_return']:+.2%}，"
+            f"相对满仓持有超额（Alpha）{alpha:+.2%}；{split_txt}约 {trades} 笔；"
             f"ROIC {pm['roic']:+.2%}。"
-            "参数按窗口内超额 Alpha 最高选取；以上为历史研究估算，不是收益承诺。"
+            "参数按窗口内超额 Alpha 较高选取（窗口内寻优）；以上为历史研究估算，不是收益承诺。"
         )
 
         # 分时近似评分
@@ -287,6 +296,8 @@ def run_detail(
             lot=account.lot_size,
             bar_timestamps=[e["date"] for e in equity_series],
             bar_unit=bar_unit,
+            open0=(window.get("initial_position") or {}).get("first_bar_open"),
+            costs=costs,
         )
         npth = window.get("neutral_path") or {}
         if delivery is not None and npth:
@@ -295,6 +306,26 @@ def run_detail(
             delivery["display_path"] = npth.get("display_path")
             delivery["equity_avg"] = npth.get("equity_avg")
             delivery["equity_display_path"] = npth.get("equity_olhc")
+            eq_avg = npth.get("equity_avg")
+            eq_disp = npth.get("equity_olhc")
+            delivery["dual_path"] = {
+                "equity_avg": eq_avg,
+                "equity_ohlc": npth.get("equity_ohlc"),
+                "equity_olhc": eq_disp,
+                "equity_diff": None if eq_avg is None or eq_disp is None else round(float(eq_disp) - float(eq_avg), 2),
+                "return_avg": None if eq_avg is None else round(float(eq_avg) / account.budget - 1.0, 6),
+                "return_display": None if eq_disp is None else round(float(eq_disp) / account.budget - 1.0, 6),
+                "trade_count_avg": npth.get("trade_count_avg"),
+                "trade_count_ohlc": npth.get("trade_count_ohlc"),
+                "trade_count_olhc": npth.get("trade_count_olhc"),
+                "rows_trade_count": len([r for r in (delivery.get("rows") or []) if r.get("reason") != "init"]),
+                "grid_cycles_ohlc": npth.get("grid_cycles_ohlc"),
+                "grid_cycles_olhc": npth.get("grid_cycles_olhc"),
+                "explain": (
+                    "上方卡片按 O-H-L-C 与 O-L-H-C 两条日内路径的平均计算；本交割单只能展开其中一条具体路径（O-L-H-C），"
+                    "同一根 K 线里先到高点还是先到低点会改变成交顺序与笔数，所以两者期末权益和成交笔数可能不同。"
+                ),
+            }
         sim = {
             "metrics": pm,
             "equity_series": equity_series,
@@ -330,17 +361,19 @@ def run_detail(
             asymmetric=asymmetric or abs(bd - sd) > 1e-12,
             budget=account.budget,
             trend_label=window.get("trend"),
+            account=account,
+            costs=costs,
+            user_holdings=current_holdings,
+            available_cash=available_cash,
         )
-        # 用户已有持仓时，覆盖建议底仓展示
-        if current_holdings is not None and current_holdings >= 0:
-            config_sheet["user_current_holdings"] = int(current_holdings)
-            if current_holdings > 0:
-                config_sheet["suggested_initial_inventory"] = int(current_holdings)
 
         grid_profit = build_grid_profit(cand, state, costs, buy_delta=bd, sell_delta=sd)
 
         extreme = extreme_scenarios(cand, budget=account.budget, costs=costs)
-        extreme["assumption"] = "以当前预算、约 50% 底仓设计、资金切分约 6 笔为参照的理论路径"
+        extreme["assumption"] = (
+            f"以当前预算、回测网格设计（底仓 {cand.initial_inventory} 份、资金切分 {cand.n_down + cand.n_up} 笔、"
+            f"每格 {cand.quantity_per_grid} 份）为参照的理论路径"
+        )
 
         # 手动步长：与系统同一套窗口 bars
         test_start = window["test_start"]
@@ -443,6 +476,7 @@ def run_detail(
         "grid_profit": grid_profit,
         "extreme": extreme,
         "anchor_comparison": window.get("anchor_comparison") if isinstance(window, dict) else None,
+        "oos_validation": oos_block,
         "manual_step": manual,
         "window_meta": {
             "ok": window.get("ok"),
@@ -463,6 +497,12 @@ def run_detail(
             "atr20": window.get("atr20"),
             "atr_pct": window.get("atr_pct"),
             "atr_source": window.get("atr_source"),
+            "atr_note": window.get("atr_note"),
+            "trend_ref": window.get("trend_ref"),
+            "pre_window_bars": window.get("pre_window_bars"),
+            "grid_cycles_min": window.get("grid_cycles_min"),
+            "grid_cycles_avg": window.get("grid_cycles_avg"),
+            "init_lot_sells_avg": window.get("init_lot_sells_avg"),
             "vol_step_max": window.get("vol_step_max"),
             "selected_k": window.get("selected_k"),
             "selection_constraints": window.get("selection_constraints"),
@@ -517,8 +557,24 @@ def _approx_intraday_score(pm: dict, trades: int) -> tuple[int, str, list[dict]]
     label = _score_label(total)
     comps = [
         {"key": "alpha", "label": "窗口超额 Alpha", "score": alpha_score, "weight": 0.45, "weighted": 0.45 * alpha_score, "raw": {"alpha": alpha}},
-        {"key": "win_rate", "label": "胜率", "score": win, "weight": 0.25, "weighted": 0.25 * win, "raw": {}},
+        {"key": "win_rate", "label": "跑赢满仓天数占比", "score": win, "weight": 0.25, "weighted": 0.25 * win, "raw": {}},
         {"key": "utilization", "label": "资金利用率", "score": util_score, "weight": 0.15, "weighted": 0.15 * util_score, "raw": {"util": util}},
         {"key": "trades", "label": "成交活跃度", "score": trade_score, "weight": 0.15, "weighted": 0.15 * trade_score, "raw": {"trades": trades}},
     ]
     return score_100, label, comps
+
+
+def _patch_evidence_with_same_rule_oos(evidence: dict[str, Any], oos: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """适用性评分的样本外分项改用同口径样本外（与页面网格参数同一套选参规则），不再混用旧研究引擎。"""
+    ev = dict(evidence or {})
+    if oos and oos.get("ok"):
+        o = oos.get("oos") or {}
+        ev["neutral_return"] = o.get("full_account_return")
+        ev["neutral_mdd"] = o.get("max_drawdown")
+        ev["oos_source"] = "same_rule_prev_window"
+    else:
+        ev["neutral_return"] = None
+        ev["neutral_mdd"] = None
+        ev["oos_source"] = "unavailable"
+        ev["oos_unavailable_reason"] = (oos or {}).get("reason") or "同口径样本外不可用"
+    return ev

@@ -45,6 +45,7 @@ class ResearchRequest(BaseModel):
     max_stress_loss_rate: float = 0.2
     settlement: str = "T+1"
     net_margin_lambda: float = 0.0
+    slippage_ticks: int = Field(1, ge=0, le=20, description="每笔成交价滑点跳数（0.001 元/跳）")
     # 可选：报告 4.6 固定参数演示
     demo_example_46: bool = False
 
@@ -62,6 +63,7 @@ def api_run_research(req: ResearchRequest) -> dict[str, Any]:
         commission_rate=req.commission_rate,
         min_commission=req.min_commission,
         net_margin_lambda=req.net_margin_lambda,
+        slippage_ticks=getattr(req, "slippage_ticks", 1),
     )
     account = AccountConfig(
         budget=req.budget,
@@ -88,6 +90,7 @@ def api_run_research(req: ResearchRequest) -> dict[str, Any]:
             commission_rate=0.00025,
             min_commission=5.0,
             net_margin_lambda=0.0,
+            slippage_ticks=0,  # 报告 4.6 算例不含滑点，保持可复算
         )
         account = AccountConfig(
             budget=100_000,
@@ -191,6 +194,7 @@ class ScanRequest(BaseModel):
     max_stress_loss_rate: float = 0.2
     settlement: str = "T+1"
     net_margin_lambda: float = 0.0
+    slippage_ticks: int = Field(1, ge=0, le=20, description="每笔成交价滑点跳数（0.001 元/跳）")
     oos_days: int = 126
     recent_short_days: int = 63
     recent_long_days: int = 126
@@ -223,6 +227,7 @@ def api_run_scan(req: ScanRequest) -> dict[str, Any]:
         commission_rate=req.commission_rate,
         min_commission=req.min_commission,
         net_margin_lambda=req.net_margin_lambda,
+        slippage_ticks=getattr(req, "slippage_ticks", 1),
     )
     account = AccountConfig(
         budget=req.budget,
@@ -264,6 +269,7 @@ class ProductHomeRequest(BaseModel):
     max_stress_loss_rate: float = 0.2
     settlement: str = "T+1"
     net_margin_lambda: float = 0.0
+    slippage_ticks: int = Field(1, ge=0, le=20, description="每笔成交价滑点跳数（0.001 元/跳）")
     thscodes: list[str] | None = None
     mode: str = Field("daily", description="daily | intraday")
     asymmetric: bool = False
@@ -286,6 +292,7 @@ class ProductDetailRequest(BaseModel):
     max_stress_loss_rate: float = 0.2
     settlement: str = "T+1"
     net_margin_lambda: float = 0.0
+    slippage_ticks: int = Field(1, ge=0, le=20, description="每笔成交价滑点跳数（0.001 元/跳）")
     manual_buy_pct: float | None = None
     manual_sell_pct: float | None = None
     manual_slices: int | None = None
@@ -304,6 +311,7 @@ def _account_costs(req):
         commission_rate=req.commission_rate,
         min_commission=req.min_commission,
         net_margin_lambda=req.net_margin_lambda,
+        slippage_ticks=getattr(req, "slippage_ticks", 1),
     )
     account = AccountConfig(
         budget=req.budget,

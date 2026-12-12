@@ -20,7 +20,7 @@ English (short): self-hosted ETF grid research dashboard — ranking, backtests,
 - **每日交易信号回顾**
 - **首日开盘锚点对照**（对照口径，不是主口径）
 
-当前默认可编辑清单 **88 只** ETF（见 `backend/app/config/scan_universe.json`），可自行增删。
+当前默认可编辑清单 **86 只** ETF（国债 511010、货币 511880 波动过小，已移出默认扫描池，自定义搜索仍可查）（见 `backend/app/config/scan_universe.json`），可自行增删。
 
 ## 能做什么
 
@@ -104,7 +104,7 @@ python scripts/security_scan.py
 | 路径 | 说明 |
 |---|---|
 | `backend/app/product/` | 首页榜单、详情、配置单、交割单、信号等产品逻辑 |
-| `backend/app/config/scan_universe.json` | 默认可编辑的 88 只 ETF 清单 |
+| `backend/app/config/scan_universe.json` | 默认可编辑的 86 只 ETF 清单 |
 | `frontend/` | 看板 UI |
 | `scripts/run.sh` | 本地启动 |
 | `scripts/security_scan.py` | 发布前密钥扫描 |

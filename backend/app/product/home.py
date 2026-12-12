@@ -15,7 +15,7 @@ from backend.app.data.fuyao import (
 )
 from backend.app.data.quality import validate_bars
 from backend.app.domain.config import AccountConfig, CandidateSpace, CostConfig
-from backend.app.product.settlement_infer import infer_settlement
+from backend.app.product.settlement_infer import resolve_settlement
 from backend.app.product.ranking_tiers import (
     LOSS_REDUCED_SECTION_TITLE,
     reorder_signals_like_ranking,
@@ -153,12 +153,8 @@ def run_home(
                 ranking.append({**base, "ok": False, "reason": "；".join(qr.issues[:2]), "alpha": None})
                 continue
 
-        # 分时按类别推断 T+0/T+1
-        acc = account
-        if mode == "intraday":
-            stl = infer_settlement(m.get("category"), code)
-            if stl != account.settlement:
-                acc = account.model_copy(update={"settlement": stl})
+        # 日线 / 分时统一按品种推断 T+0 / T+1（跨境、商品、债券等为 T+0）
+        acc = resolve_settlement(account, m.get("category"), code)
 
         result = run_product_window(
             df, acc, costs, space, window_days=window_days, asymmetric=asymmetric, bar_unit=bar_unit, fast=True
@@ -177,6 +173,13 @@ def run_home(
             "benchmark_return": pm["benchmark_return"],
             "capital_utilization": pm["capital_utilization"],
             "win_rate": pm.get("win_rate"),
+            "outperform_days_ratio": pm.get("win_rate"),
+            "static_base_return": pm.get("static_base_return"),
+            "grid_net_contribution": pm.get("grid_net_contribution"),
+            "holding_effect": pm.get("holding_effect"),
+            "grid_cycles_min": result.get("grid_cycles_min"),
+            "atr_pct": result.get("atr_pct"),
+            "atr_source": result.get("atr_source"),
             "max_drawdown": result["scenario_neutral"]["max_drawdown"],
             "test_start": result["test_start"],
             "test_end": result["test_end"],
@@ -260,14 +263,17 @@ def run_home(
             "alpha": "超额 Alpha = 网格全账户收益率 − 满仓持有基准收益率",
             "full_account_return": "全账户收益率含闲置现金",
             "roic": "ROIC = 网格收益金额 / 实际投入资金",
-            "benchmark": "基准 = 窗口首根收盘尽量满仓后持有不动",
-            "win_rate": "胜率 = 网格累计收益高于满仓持有的（日/bar）占比",
-            "selection": "参数按窗口内首日开盘锚点、中性双路径平均下的超额 Alpha 较高者选取；步长不超过本窗口 ATR20 的 2 倍，过窄且盖不住往返费用的档位不参与",
+            "benchmark": "基准 = 窗口首根 K 线开盘价尽量满仓买入（扣同一套佣金与 1 跳滑点）后持有不动",
+            "win_rate": "跑赢满仓天数占比 = 网格累计收益高于满仓持有的（日/bar）占比；不是单笔交易胜率",
+            "grid_net_contribution": "网格净贡献 = 全账户收益 − 同一份初始底仓静态持有的收益；超额 Alpha = 仓位效应（少持仓抗跌）+ 网格净贡献",
+            "static_base_return": "静态底仓收益 = 与网格相同的初始底仓在首日开盘买入后不动、其余现金闲置的全账户收益",
+            "signal": "回测模拟状态：回测账户在最后一个交易日的模拟成交，不是实盘买卖指令",
+            "selection": "参数按窗口内首日开盘锚点、中性双路径平均下的超额 Alpha 较高者选取；步长不超过回测窗开始前 ATR20 的 2 倍；最窄格价差不足 5 个最小报价单位、或单格毛利盖不住往返佣金与滑点的档位不参与；优先两条路径都完成过「网格买入 → 卖出」闭环的候选",
             "ranking_order": "榜单分两段：整体收益为正的在前，整体收益为负的在后并标「减少亏损」；各段内按超额 Alpha 从高到低",
             "anchor_comparison": (
                 "超额 Alpha 主口径用首日开盘锚点（回测段第一根 K 线开盘价，窗口开始时已知，无前视）；"
                 "中性情景为 O-H-L-C 与 O-L-H-C 双路径平均；"
-                "步长按 ATR20×最多 2 倍定尺度（研究报告口径），费用定下限。"
+                "步长按回测窗开始前 ATR20×最多 2 倍定尺度（研究报告口径），费用与 5 跳最小格距定下限。"
                 "「中枢锚点超额」是把网格锚点换成窗口价格波动中枢后独立重新选参得到的参考超额；"
                 "中枢用了整个窗口的价格。榜单排序只按主口径（首日开盘）。"
             ),

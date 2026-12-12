@@ -15,7 +15,7 @@ def _acct():
 
 
 def _costs():
-    return CostConfig(commission_rate=0.00025, min_commission=5.0)
+    return CostConfig(commission_rate=0.00025, min_commission=5.0, slippage_ticks=0)
 
 
 def _bars(rows):

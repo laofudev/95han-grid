@@ -30,10 +30,14 @@ def test_next_prices_relative_to_current_price_both_sides_of_anchor():
     lines = sorted(c.lines)
     exp_buy = max(p for p in lines if p < 2.352)
     exp_sell = min(p for p in lines if p > 2.352)
-    assert sheet["next_buy_price"] == exp_buy
-    assert sheet["next_sell_price"] == exp_sell
-    # 基准价下方的格线也可以是下一卖
-    assert sheet["next_sell_price"] < c.P0
+    # t75：回测格线（首日开盘锚点）的下一买卖只作历史对照，放在 backtest_grid
+    bg = sheet["backtest_grid"]
+    assert bg["next_buy_price"] == exp_buy
+    assert bg["next_sell_price"] == exp_sell
+    assert bg["next_sell_price"] < c.P0
+    # 配置单本身按最新收盘价居中建格：上下都有触发价
+    assert sheet["anchor_price"] == 2.352
+    assert sheet["next_buy_price"] < 2.352 < sheet["next_sell_price"]
     assert "2026-07-30 ~ 2026-12-10" in sheet["anchor_label"]
 
 

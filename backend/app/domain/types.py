@@ -50,6 +50,8 @@ class Lot:
     status: LotStatus
     realized_pnl: float = 0.0
     fees_paid: float = 0.0
+    # True = 这份持仓是回测首日建的初始底仓（卖出它不算「网格买入 → 卖出」闭环）
+    from_init: bool = False
 
     @staticmethod
     def new_id() -> str:
@@ -96,7 +98,9 @@ class AccountState:
     daily: list[DailyEquity] = field(default_factory=list)
     fees_cum: float = 0.0
     realized_pnl: float = 0.0
-    completed_cycles: int = 0
+    completed_cycles: int = 0  # 全部卖出次数（含卖出初始底仓），兼容旧字段
+    grid_completed_cycles: int = 0  # 真正的网格闭环：网格买入 → 后续卖出
+    init_lot_sells: int = 0  # 卖出初始底仓的次数（不算网格闭环）
     days_out_of_band: int = 0
     initial_equity: float = 0.0
     initial_inventory_qty: int = 0

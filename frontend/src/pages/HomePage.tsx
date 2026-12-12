@@ -42,6 +42,18 @@ export function HomePage() {
   const [data, setData] = useState<any>(null)
   const [useSynthetic, setUseSynthetic] = useState(false)
   const [ready, setReady] = useState(false)
+  const [elapsed, setElapsed] = useState(0)
+
+  // 冷启动 / 换日 / 收盘后首次访问需要全量重算，给出计时与说明，避免以为卡死
+  useEffect(() => {
+    if (!loading) {
+      setElapsed(0)
+      return
+    }
+    const t0 = Date.now()
+    const id = window.setInterval(() => setElapsed(Math.round((Date.now() - t0) / 1000)), 1000)
+    return () => window.clearInterval(id)
+  }, [loading])
 
   useEffect(() => {
     fetchSettingsDefaults()
@@ -243,7 +255,16 @@ export function HomePage() {
           </div>
         )}
         {loading && !data ? (
-          <div className="h-64 grid place-items-center text-stone-400 text-sm">正在拉取行情并回测…</div>
+          <div className="h-64 grid place-items-center text-center px-4" data-testid="home-loading">
+            <div>
+              <div className="text-stone-600 text-sm font-semibold">正在拉取行情并回测…（已等待 {elapsed} 秒）</div>
+              <div className="mt-2 text-[12px] text-stone-400 leading-relaxed max-w-md">
+                {mode === 'daily'
+                  ? '有缓存时几秒内打开；服务刚启动、换日或 15:05 收盘后第一次打开需要把扫描池全部重算一遍，日线约需 3～6 分钟，请保持页面打开，不用反复刷新。'
+                  : '分时模式需要逐只拉取分钟线并重算，全部标的约需 6～15 分钟，请保持页面打开。'}
+              </div>
+            </div>
+          </div>
         ) : ranking.length ? (
           <>
           <div className="overflow-x-auto xh-bar-scroll">
@@ -273,7 +294,10 @@ export function HomePage() {
         {ranking.length > 0 && (
           <p className="px-1 mt-2 text-[11px] text-stone-400 leading-relaxed">
             {data?.metric_definitions?.anchor_comparison ||
-              '超额 Alpha 主口径用首日开盘锚点（无前视）；中性为双路径平均；步长按 ATR×最多 2 倍定尺度。「中枢锚点超额」为参考对照。榜单排序只按主口径。'}
+              '超额 Alpha 主口径用首日开盘锚点（无前视）；中性为双路径平均；步长按窗前 ATR×最多 2 倍定尺度。「中枢锚点超额」为参考对照。榜单排序只按主口径。'}
+            <br />
+            超额 Alpha = 仓位效应（网格平时不满仓，下跌时少亏、上涨时少赚）+ 网格净贡献（相对同一份初始底仓静态持有，网格买卖本身多赚 / 少赚的部分）。
+            基准与网格同一起跑线：首日开盘价买入，扣同一套佣金与每笔 1 跳滑点。「跑赢满仓天数占比」是网格累计收益高于满仓持有的天数比例，不是单笔交易胜率。
           </p>
         )}
 
@@ -357,12 +381,12 @@ export function HomePage() {
                         <div className="text-stone-700">{pct(r.benchmark_return)}</div>
                       </div>
                       <div>
-                        <div className="text-[10px] text-stone-400">ROIC</div>
-                        <div className="text-stone-700">{pct(r.roic)}</div>
+                        <div className="text-[10px] text-stone-400 whitespace-nowrap">网格净贡献</div>
+                        <div className={Number(r.grid_net_contribution) >= 0 ? 'text-rose-600' : 'text-emerald-700'}>{pct(r.grid_net_contribution)}</div>
                       </div>
                       <div>
-                        <div className="text-[10px] text-stone-400">胜率</div>
-                        <div className="text-stone-700">{pct(r.win_rate)}</div>
+                        <div className="text-[10px] text-stone-400 whitespace-nowrap">跑赢满仓天数</div>
+                        <div className="text-stone-700">{pct(r.win_rate, 0)}</div>
                       </div>
                     </div>
                   </div>
@@ -388,8 +412,15 @@ export function HomePage() {
                 </th>
                 <th>网格</th>
                 <th>基准</th>
+                <th>
+                  网格净贡献
+                  <div className="text-[10px] font-normal text-stone-400">相对静态底仓</div>
+                </th>
                 <th>ROIC</th>
-                <th>胜率</th>
+                <th>
+                  跑赢满仓天数占比
+                  <div className="text-[10px] font-normal text-stone-400">非交易胜率</div>
+                </th>
                 <th></th>
               </tr>
             </thead>
@@ -403,7 +434,7 @@ export function HomePage() {
                   <Fragment key={r.thscode}>
                     {showSep && (
                       <tr className="bg-stone-50">
-                        <td colSpan={9} className="text-[12px] text-stone-500 font-semibold py-2">
+                        <td colSpan={10} className="text-[12px] text-stone-500 font-semibold py-2">
                           {data?.loss_reduced_section_title || '以下整体收益为负（超额只表示比满仓持有少亏，网格本身仍是亏损）'}
                         </td>
                       </tr>
@@ -450,6 +481,12 @@ export function HomePage() {
                       })()}
                       <td className={loss ? 'text-emerald-700' : 'text-rose-600'}>{pct(r.full_account_return)}</td>
                       <td>{pct(r.benchmark_return)}</td>
+                      <td
+                        className={Number(r.grid_net_contribution) >= 0 ? 'text-rose-600' : 'text-emerald-700'}
+                        title={`静态底仓收益 ${pct(r.static_base_return)}；仓位效应（少持仓抗跌）${pct(r.holding_effect)}`}
+                      >
+                        {pct(r.grid_net_contribution)}
+                      </td>
                       <td>{pct(r.roic)}</td>
                       <td>{pct(r.win_rate)}</td>
                       <td>
@@ -473,9 +510,10 @@ export function HomePage() {
       <section className="xh-card p-4">
         <div className="flex items-end justify-between gap-2 mb-1">
           <div>
-            <h2 className="text-[17px] font-bold text-stone-900">每日交易信号回顾</h2>
+            <h2 className="text-[17px] font-bold text-stone-900">回测模拟状态（非实盘指令）</h2>
             <p className="text-[12px] text-stone-500 mt-0.5">
-              {data?.signal_date ? dateOnly(data.signal_date) : '—'} · 低吸=网格买入 · 高抛=网格卖出 · 观望=当日无成交
+              {data?.signal_date ? dateOnly(data.signal_date) : '—'} · 回测账户最后一个交易日的模拟成交：低吸=模拟买入 · 高抛=模拟卖出 · 观望=当日无模拟成交。
+              回测格线锚在回测窗首日开盘价，与今天按最新收盘价重建的配置单不同，请勿直接照此下单。
             </p>
           </div>
         </div>

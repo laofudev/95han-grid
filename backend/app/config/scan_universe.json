@@ -1,6 +1,6 @@
 {
   "version": 4,
-  "description": "可编辑的常见 ETF 扫描清单（共 88 只：原 67 只全部保留，本次新增 21 只）。可增删条目；也可由扶摇 /api/meta/tickers/list?asset_type=fund-etf 补充名称。扫描默认只用本清单，避免对全市场 1000+ 只逐一请求。",
+  "description": "可编辑的常见 ETF 扫描清单（共 86 只；国债 ETF 511010 与货币 ETF 511880 波动过小、不适合网格，已移出默认扫描池，自定义搜索仍可查）。可增删条目；也可由扶摇 /api/meta/tickers/list?asset_type=fund-etf 补充名称。扫描默认只用本清单，避免对全市场 1000+ 只逐一请求。",
   "items": [
     {"thscode": "510050.SH", "name": "上证50ETF华夏", "category": "宽基"},
     {"thscode": "510300.SH", "name": "沪深300ETF华泰柏瑞", "category": "宽基"},
@@ -23,8 +23,6 @@
 
     {"thscode": "518880.SH", "name": "黄金ETF华安", "category": "商品债券"},
     {"thscode": "159985.SZ", "name": "豆粕ETF华夏", "category": "商品债券"},
-    {"thscode": "511010.SH", "name": "国债ETF国泰", "category": "商品债券"},
-    {"thscode": "511880.SH", "name": "银华日利ETF", "category": "商品债券"},
 
     {"thscode": "563300.SH", "name": "中证2000ETF华泰柏瑞", "category": "宽基"},
     {"thscode": "159338.SZ", "name": "中证A500ETF国泰", "category": "宽基"},

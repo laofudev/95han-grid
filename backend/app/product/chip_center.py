@@ -43,7 +43,7 @@ def estimate_chip_center(
     date = str(pd.Timestamp(last["date"]).date())
     rel = (price / center - 1.0) if center > 0 else 0.0
 
-    # 分仓建议：相对中枢的位置
+    # 分仓建议：相对筹码中枢的位置
     if rel <= -0.03:
         stance = "偏下"
         position_hint = "偏重"
@@ -58,7 +58,7 @@ def estimate_chip_center(
         position_ratio = 0.35
         advice = (
             f"当前价相对近{len(tail)}日成交额加权中枢偏高约 {rel:.1%}，"
-            "建议轻仓启动或暂缓加仓，优先观察是否回落至中枢附近。"
+            "建议轻仓启动或暂缓加仓，优先观察是否回落至筹码中枢附近。"
         )
     else:
         stance = "中性"

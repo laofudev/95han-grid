@@ -4,7 +4,7 @@ from __future__ import annotations
 import pandas as pd
 
 from backend.app.backtest.metrics import bar_level_ambiguity
-from backend.app.domain.config import AccountConfig, CostConfig, GridCandidate
+from backend.app.domain.config import AccountConfig, CostConfig, GridCandidate, SettlementRule
 
 
 def _cand(lines, n_down, n_up, q):
@@ -21,7 +21,7 @@ def _acct():
 
 
 def _costs():
-    return CostConfig(commission_rate=0.00025, min_commission=5.0)
+    return CostConfig(commission_rate=0.00025, min_commission=5.0, slippage_ticks=0)
 
 
 def test_one_sided_bars_are_not_ambiguous():
@@ -53,7 +53,10 @@ def test_bar_touching_buy_and_sell_lines_is_ambiguous_but_later_bars_not_counted
         rows.append({"date": f"2024-02-{i-2:02d}", "open": 4.0, "high": 4.0, "low": 4.0, "close": 4.0})
     bars = pd.DataFrame(rows)
     bars["date"] = pd.to_datetime(bars["date"])
-    r = bar_level_ambiguity(bars, cand, _costs(), _acct())
+    # t75：T+1 下首日建的初始底仓当天不可卖，首根 K 线就不再有「先卖还是先买」之分；
+    # 这里用 T+0 账户检验逐根比较口径本身。
+    acct_t0 = _acct().model_copy(update={"settlement": SettlementRule.T0})
+    r = bar_level_ambiguity(bars, cand, _costs(), acct_t0)
     # 只有第一根有歧义；平静的后续 K 线不会因为两条独立路径的累计差异而被计入
     assert r["ambiguous_bars"] == 1
     assert abs(r["ratio_all"] - 1 / len(bars)) < 1e-12

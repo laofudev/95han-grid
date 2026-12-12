@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from typing import Optional
 
 import pandas as pd
 
@@ -67,6 +68,10 @@ def run_three_scenarios(
         return len([f for f in st.fills if f.reason != "init"])
 
     neutral_meta = {
+        "grid_cycles_ohlc": s_ohlc.grid_completed_cycles,
+        "grid_cycles_olhc": s_olhc.grid_completed_cycles,
+        "grid_cycles_min": min(s_ohlc.grid_completed_cycles, s_olhc.grid_completed_cycles),
+        "init_lot_sells_avg": (s_ohlc.init_lot_sells + s_olhc.init_lot_sells) / 2.0,
         "method": "dual_path_average",
         "paths": ["O-H-L-C", "O-L-H-C"],
         "display_path": "O-L-H-C",
@@ -106,8 +111,11 @@ def run_three_scenarios(
     amb_detail["legacy_cumulative_eod_ratio"] = legacy_cum_ratio
 
     # 双基准
-    bh = buy_hold_final(bars, account.budget, account.lot_size)
-    static = static_benchmark_final(bars, account.budget, cand.initial_inventory, P0, costs)
+    bh = buy_hold_final(bars, account.budget, account.lot_size, costs)
+    # 静态底仓基准：与网格同一份初始底仓（首日开盘按同口径成交）持有到期末
+    static = static_benchmark_final(
+        bars, account.budget, s_olhc.initial_inventory_qty, P0, costs
+    )
 
     states = {
         "conservative": conservative_state,
@@ -161,6 +169,8 @@ def average_account_states(a: AccountState, b: AccountState) -> AccountState:
         fees_cum=(a.fees_cum + b.fees_cum) / 2.0,
         realized_pnl=(a.realized_pnl + b.realized_pnl) / 2.0,
         completed_cycles=int(round((a.completed_cycles + b.completed_cycles) / 2.0)),
+        grid_completed_cycles=int(round((a.grid_completed_cycles + b.grid_completed_cycles) / 2.0)),
+        init_lot_sells=int(round((a.init_lot_sells + b.init_lot_sells) / 2.0)),
         days_out_of_band=int(round((a.days_out_of_band + b.days_out_of_band) / 2.0)),
         initial_equity=a.initial_equity,
         initial_inventory_qty=a.initial_inventory_qty,
@@ -190,6 +200,11 @@ def run_neutral_dual_path_average(
     def _trades(st: AccountState) -> int:
         return len([f for f in st.fills if f.reason != "init"])
     meta = {
+        "grid_cycles_ohlc": s_ohlc.grid_completed_cycles,
+        "grid_cycles_olhc": s_olhc.grid_completed_cycles,
+        "grid_cycles_min": min(s_ohlc.grid_completed_cycles, s_olhc.grid_completed_cycles),
+        "grid_cycles_avg": (s_ohlc.grid_completed_cycles + s_olhc.grid_completed_cycles) / 2.0,
+        "init_lot_sells_avg": (s_ohlc.init_lot_sells + s_olhc.init_lot_sells) / 2.0,
         "method": "dual_path_average",
         "paths": ["O-H-L-C", "O-L-H-C"],
         "display_path": "O-L-H-C",
@@ -265,14 +280,19 @@ def run_neutral_heuristic(
     return state
 
 
-def buy_hold_final(bars: pd.DataFrame, budget: float, lot: int) -> float:
+def buy_hold_final(
+    bars: pd.DataFrame, budget: float, lot: int, costs: Optional[CostConfig] = None
+) -> float:
+    """满仓持有基准：首日开盘价尽量满仓买入（与网格初始底仓同一时点），
+    costs 给出时按同一套佣金与滑点扣费；持有到期末收盘。"""
+    from backend.app.backtest.benchmark import buy_hold_position
+
     if bars.empty:
         return budget
-    p0 = float(bars.iloc[0]["close"])
-    q = int(budget // (p0 * lot)) * lot
+    o0 = float(bars.iloc[0]["open"]) if "open" in bars.columns else float(bars.iloc[0]["close"])
+    q, cash, _px = buy_hold_position(o0, budget, lot, costs)
     if q <= 0:
         return budget
-    cash = budget - q * p0
     pt = float(bars.iloc[-1]["close"])
     return cash + q * pt
 
@@ -284,7 +304,10 @@ def static_benchmark_final(
 
     if bars.empty:
         return budget
-    fee = trade_fee(init_qty * P0, costs, "buy") if init_qty else 0.0
-    cash = budget - init_qty * P0 - fee
+    # 与网格初始底仓同口径：首日开盘价（缺失时退回 P0）+ 滑点，扣买入佣金与会计滑点
+    o0 = float(bars.iloc[0]["open"]) if "open" in bars.columns else float(P0)
+    px = costs.buy_exec(o0)
+    fee = (trade_fee(init_qty * px, costs, "buy") + costs.slip_buy) if init_qty else 0.0
+    cash = budget - init_qty * px - fee
     pt = float(bars.iloc[-1]["close"])
     return cash + init_qty * pt

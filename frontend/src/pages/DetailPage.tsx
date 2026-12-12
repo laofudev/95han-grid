@@ -488,7 +488,7 @@ export function DetailPage() {
                     ? ` · 步长搜索 ${(data.window_meta.search_space.step_min * 100).toFixed(1)}%~${(data.window_meta.search_space.step_max * 100).toFixed(1)}%`
                     : ''}
                   {data.window_meta?.atr_pct != null
-                    ? ` · ATR20 ${(Number(data.window_meta.atr_pct) * 100).toFixed(2)}%`
+                    ? ` · 窗前 ATR20 ${(Number(data.window_meta.atr_pct) * 100).toFixed(2)}%`
                     : ''}
                   {data.window_meta?.selected_k != null
                     ? ` · 约 ${Number(data.window_meta.selected_k).toFixed(2)}×ATR`
@@ -496,6 +496,9 @@ export function DetailPage() {
                 </div>
                 {data.window_meta?.step_rationale && (
                   <p className="text-[11px] text-stone-500 mt-1 leading-relaxed">{data.window_meta.step_rationale}</p>
+                )}
+                {data.window_meta?.atr_note && (
+                  <p className="text-[11px] text-stone-400 mt-0.5 leading-relaxed">{data.window_meta.atr_note}</p>
                 )}
                 {data.window_meta?.search_boundary_note && (
                   <p className="text-[11px] text-amber-700 mt-1 leading-relaxed">{data.window_meta.search_boundary_note}</p>
@@ -529,7 +532,12 @@ export function DetailPage() {
             <div className="mt-3 flex flex-wrap gap-2">
               <span className="badge ok">建议仓位倾向：{data.allocation?.suggested_position_hint}</span>
               {data.allocation?.quantity_per_grid != null && (
-                <span className="badge info">每笔约 {data.allocation.quantity_per_grid} 份</span>
+                <span className="badge info">
+                  回测每笔约 {data.allocation.quantity_per_grid} 份
+                  {cs?.quantity_per_grid != null && cs.quantity_per_grid !== data.allocation.quantity_per_grid
+                    ? `（配置单按最新收盘价重算为 ${cs.quantity_per_grid} 份）`
+                    : ''}
+                </span>
               )}
               <span className="badge">研究预算 {Number(data.allocation?.budget || 0).toLocaleString()} 元</span>
             </div>
@@ -563,14 +571,34 @@ export function DetailPage() {
                   <div className="v text-orange-600">{pct(sim.alpha)}</div>
                 </div>
                 <div className="xh-metric">
-                  <div className="k">资金利用率</div>
+                  <div className="k">峰值资金利用率</div>
                   <div className="v">{pct(sim.capital_utilization)}</div>
                 </div>
                 <div className="xh-metric">
-                  <div className="k">胜率</div>
+                  <div className="k">跑赢满仓天数占比</div>
                   <div className="v">{pct(sim.win_rate)}</div>
                 </div>
+                <div className="xh-metric" data-testid="metric-static-base">
+                  <div className="k">静态底仓收益</div>
+                  <div className="v text-stone-800">{pct(sim.static_base_return)}</div>
+                </div>
+                <div className="xh-metric" data-testid="metric-grid-net">
+                  <div className="k">网格净贡献</div>
+                  <div className={`v ${Number(sim.grid_net_contribution) >= 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
+                    {pct(sim.grid_net_contribution)}
+                  </div>
+                </div>
               </div>
+            )}
+            {sim && sim.grid_net_contribution != null && (
+              <p className="mt-2 text-[12px] text-stone-600 leading-relaxed rounded-lg bg-stone-50 border border-stone-100 px-3 py-2" data-testid="alpha-split">
+                超额 Alpha {pct(sim.alpha)} = 仓位效应 {pct(sim.holding_effect)}（网格平时不满仓：跌时少亏、涨时少赚）+ 网格净贡献{' '}
+                {pct(sim.grid_net_contribution)}（相对同一份初始底仓静态持有，网格买卖本身多赚 / 少赚的部分）。
+                基准与网格同一起跑线：首日开盘价买入，扣同一套佣金与每笔 1 跳滑点。「跑赢满仓天数占比」不是单笔交易胜率。
+                {data.window_meta?.grid_cycles_min != null && (
+                  <> 窗口内真正完成的「网格买入 → 卖出」闭环（两条路径较少者）{data.window_meta.grid_cycles_min} 次，卖出初始底仓不计入。</>
+                )}
+              </p>
             )}
             <div className="mt-3 overflow-x-auto">
               <div style={{ minWidth: simChartMinWidth }} data-testid="sim-chart">
@@ -640,24 +668,47 @@ export function DetailPage() {
             {anchorCmp && <AnchorComparison cmp={anchorCmp} />}
           </section>
 
+          {/* 同口径样本外 */}
+          {data.oos_validation && <OosValidation oos={data.oos_validation} />}
+
           {/* 配置单 */}
           {cs && (
             <section className="xh-card overflow-hidden xh-sheet">
               <div className="px-4 py-3 border-b border-stone-100 flex items-center justify-between gap-2 bg-gradient-to-r from-orange-50 to-white">
                 <div>
-                  <h2 className="text-[16px] font-bold text-stone-900">优选网格配置单</h2>
+                  <h2 className="text-[16px] font-bold text-stone-900">{cs.title || '网格配置单'}</h2>
                   <div className="text-[11px] text-orange-700 mt-0.5">{cs.framing}</div>
                 </div>
                 <button className="xh-btn" onClick={copySheet}>
                   {copied === 'ok' ? '已复制' : copied === 'fail' ? '复制失败' : '一键复制'}
                 </button>
               </div>
+              {cs.anchor_split_note && (
+                <div className="mx-4 mt-3 rounded-lg bg-orange-50 border border-orange-100 px-3 py-2 text-[12px] text-orange-800 leading-relaxed" data-testid="anchor-split-note">
+                  {cs.anchor_split_note}
+                  {cs.backtest_grid?.note ? <div className="mt-1 text-stone-600">{cs.backtest_grid.note}</div> : null}
+                </div>
+              )}
+              {cs.broker_note && (
+                <div className="mx-4 mt-2 rounded-lg bg-amber-50 border border-amber-100 px-3 py-2 text-[12px] text-amber-800 leading-relaxed" data-testid="broker-note">
+                  实盘差异提示：{cs.broker_note}
+                </div>
+              )}
               <div className="p-4 space-y-0">
                 <SheetRow k="涨跌类型" v={cs.price_type} />
                 <SheetRow
                   k="波段基准价"
-                  v={`${cs.anchor_price}（回测窗首根 K 线 ${cs.anchor_date ?? ''} 开盘价）`}
+                  v={cs.basis === 'latest_close'
+                    ? `${cs.anchor_price}（最新收盘价 ${cs.anchor_date ?? ''}）`
+                    : `${cs.anchor_price}（回测窗首根 K 线 ${cs.anchor_date ?? ''} 开盘价）`}
+                  emphasis
                 />
+                {cs.backtest_grid && (
+                  <SheetRow
+                    k="回测锚点"
+                    v={`${cs.backtest_grid.anchor_price}（回测窗首日 ${cs.backtest_grid.anchor_date ?? ''} 开盘价，仅用于历史验证；回测格线 ${cs.backtest_grid.lower} ~ ${cs.backtest_grid.upper}）`}
+                  />
+                )}
                 {anchorCmp?.center_anchor && (
                   <SheetRow
                     k="中枢锚点（参考）"
@@ -681,7 +732,7 @@ export function DetailPage() {
                       checked={asymmetric}
                       onChange={(e) => setAsymmetric(e.target.checked)}
                     />
-                    {asymmetric ? '已开启（按相对中枢调整买卖步长）' : '关闭（对称）'}
+                    {asymmetric ? '已开启（按回测窗开始前的趋势调整买卖步长）' : '关闭（对称）'}
                     <button type="button" className="ml-2 text-[12px] text-orange-600 xh-tap" onClick={() => load()}>
                       应用
                     </button>
@@ -690,7 +741,7 @@ export function DetailPage() {
                 <SheetRow k="下一次买入价" v={cs.next_buy_price != null ? `< ${cs.next_buy_price}` : '—'} />
                 <SheetRow k="下一次卖出价" v={cs.next_sell_price != null ? `> ${cs.next_sell_price}` : '—'} />
                 <SheetRow k="当前股价" v={`${cs.current_price}（${cs.current_price_date}）`} />
-                <SheetRow k="建仓提示" v={cs.entry_label} />
+                <SheetRow k="状态" v={cs.entry_label} />
                 <SheetRow k="每次买卖数量" v={`${cs.quantity_per_grid} 份 · 约切分 ${cs.fund_slices} 笔`} emphasis />
                 {gp?.ok && gp.at_anchor && (
                   <SheetRow
@@ -699,7 +750,11 @@ export function DetailPage() {
                     emphasis
                   />
                 )}
-                <SheetRow k="建议初始底仓" v={`${cs.suggested_initial_inventory} 份`} />
+                <SheetRow k="建议初始底仓" v={`${cs.suggested_initial_inventory} 份（需先手动买入）`} />
+                {cs.holdings && (
+                  <SheetRow k="你当前持仓" v={`${cs.holdings.user_holdings} 份 · ${cs.holdings.label}`} emphasis />
+                )}
+                {cs.cash_plan && <SheetRow k="资金核算" v={cs.cash_plan.note} />}
                 <SheetRow
                   k="价格波动区间"
                   v={`${cs.price_band.band_low} ~ ${cs.price_band.band_high}`}
@@ -717,6 +772,7 @@ export function DetailPage() {
                   />
                 </div>
               )}
+              {cs.broker_form && <BrokerForm form={cs.broker_form} />}
               {gp?.ok && gp.at_anchor && <GridProfit gp={gp} />}
               <p className="px-4 pb-3 text-[11px] text-stone-400 leading-relaxed">
                 {cs.anchor_note} {cs.price_band.note}
@@ -729,7 +785,7 @@ export function DetailPage() {
             <section className="xh-card p-4">
               <h2 className="text-[16px] font-bold text-stone-900">极端行情测算</h2>
               <p className="text-[12px] text-stone-500 mt-1">
-                {extreme.assumption || '以约 10 万资金、50% 底仓、资金切分约 6 笔测算'} · {extreme.disclaimer}
+                {extreme.assumption || '以当前预算与回测网格设计测算'} · {extreme.disclaimer}
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3">
                 <div className="rounded-2xl border border-rose-100 bg-gradient-to-b from-rose-50 to-white p-3.5">
@@ -824,7 +880,7 @@ export function DetailPage() {
                       <td>{data.manual_step.manual.trade_count}</td>
                     </tr>
                     <tr>
-                      <td>资金利用率</td>
+                      <td>峰值资金利用率</td>
                       <td>{pct(data.manual_step.system.metrics.capital_utilization)}</td>
                       <td>{pct(data.manual_step.manual.metrics.capital_utilization)}</td>
                     </tr>
@@ -857,14 +913,13 @@ export function DetailPage() {
                 />
               </div>
             )}
-            {data.delivery?.path_note && (
+            {data.delivery?.dual_path ? (
+              <DualPathCompare dp={data.delivery.dual_path} />
+            ) : data.delivery?.path_note ? (
               <p className="mt-2 text-[11px] text-amber-800 bg-amber-50 border border-amber-100 rounded-lg px-3 py-2 leading-relaxed">
                 {data.delivery.path_note}
-                {data.delivery.equity_avg != null && data.delivery.equity_display_path != null
-                  ? ` 双路径平均期末权益约 ${Number(data.delivery.equity_avg).toLocaleString()} 元；本表路径约 ${Number(data.delivery.equity_display_path).toLocaleString()} 元。`
-                  : ''}
               </p>
-            )}
+            ) : null}
             {!!data.delivery?.rows?.length && (
               <div className="mt-2 text-[12px] text-stone-500" data-testid="delivery-count">
                 共 {data.delivery.rows.length} 笔成交（含初始底仓），下表显示全部
@@ -881,7 +936,7 @@ export function DetailPage() {
                     <th>成交价</th>
                     <th>股数</th>
                     <th>持仓(成交后)</th>
-                    <th>利用率</th>
+                    <th>当期持仓占比</th>
                     <th>ROIC</th>
                     <th>全账户</th>
                     <th>基准</th>
@@ -953,14 +1008,14 @@ function GridProfit({ gp }: { gp: any }) {
   const sameRange = Math.abs(gp.net_max - gp.net_min) < 0.005
   return (
     <div className="mx-4 mb-3 rounded-xl border border-emerald-100 bg-emerald-50/40 p-3" data-testid="grid-profit">
-      <div className="text-[14px] font-bold text-stone-900">每格利润（按当前网格参数估算）</div>
+      <div className="text-[14px] font-bold text-stone-900">每格利润（按回测网格参数估算）</div>
       <div className="mt-1.5 text-[13px] text-stone-700 leading-relaxed">
         在 <span className="font-semibold">{a.buy_price}</span> 买入、<span className="font-semibold">{a.sell_price}</span> 卖出{' '}
         {Number(gp.quantity_per_grid).toLocaleString()} 份：毛利润约 {money(a.gross)} 元，扣买入佣金 {money(a.fee_buy)} 元、卖出佣金{' '}
-        {money(a.fee_sell)} 元后，<span className="font-bold text-emerald-700">每格净利润约 {money(a.net)} 元（已扣费）</span>。
+        {money(a.fee_sell)} 元后（成交价已按买卖各 1 跳滑点计），<span className="font-bold text-emerald-700">每格净利润约 {money(a.net)} 元（已扣费）</span>。
       </div>
       <div className="mt-1 text-[12px] text-stone-600 leading-relaxed">
-        这一格是中枢价（波段基准价 {gp.anchor_price}）附近的一格。
+        这一格是回测波段基准价 {gp.anchor_price} 附近的一格。
         {gp.asymmetric
           ? `非对称网格：买入步长 ${pctStr(gp.buy_delta)}、卖出步长 ${pctStr(gp.sell_delta)}，按相邻两条网格线的实际价差计算。`
           : `步长 ${pctStr(gp.buy_delta)}，按百分比。`}
@@ -984,7 +1039,7 @@ function GridProfit({ gp }: { gp: any }) {
                 <tr key={i} className={p === a || (p.buy_price === a.buy_price && p.sell_price === a.sell_price) ? 'bg-emerald-50 font-semibold' : ''}>
                   <td className="whitespace-nowrap">
                     {p.buy_price} → {p.sell_price}
-                    {p.buy_price === a.buy_price && p.sell_price === a.sell_price ? '（中枢附近）' : ''}
+                    {p.buy_price === a.buy_price && p.sell_price === a.sell_price ? '（基准价附近）' : ''}
                   </td>
                   <td>{money(p.gross)}</td>
                   <td>{money(p.fees)}</td>
@@ -1073,6 +1128,134 @@ function AnchorComparison({ cmp }: { cmp: any }) {
         {cell(c, false)}
       </div>
       {cmp?.note && <p className="text-[11px] text-stone-400 mt-2 leading-relaxed">{cmp.note}</p>}
+    </div>
+  )
+}
+
+
+/** 券商条件单逐项对照：每个输入框照填什么 */
+function BrokerForm({ form }: { form: any }) {
+  const groups: string[] = []
+  for (const f of form.fields || []) if (!groups.includes(f.group)) groups.push(f.group)
+  return (
+    <div className="mx-4 mb-3 rounded-xl border border-sky-100 bg-sky-50/40 p-3" data-testid="broker-form">
+      <div className="text-[14px] font-bold text-stone-900">{form.title}</div>
+      <div className="text-[11px] text-stone-500 mt-0.5">左列是券商 App 网格条件单里的输入框，右列照着填；「一键复制」的文本里也带这份对照。</div>
+      {groups.map((g) => (
+        <div key={g} className="mt-2">
+          <div className="text-[12px] font-semibold text-sky-800">{g}</div>
+          <div className="mt-1 divide-y divide-sky-100 rounded-lg bg-white border border-sky-100">
+            {(form.fields || []).filter((f: any) => f.group === g).map((f: any) => (
+              <div key={f.key} className="px-2.5 py-2 sm:flex sm:gap-3">
+                <div className="sm:w-[190px] shrink-0 text-[12px] text-stone-500">{f.field}</div>
+                <div className="min-w-0">
+                  <div className="text-[13px] font-semibold text-stone-900">
+                    {f.value}
+                    {f.copy_note ? <span className="ml-1 text-[11px] font-normal text-stone-500">（{f.copy_note}）</span> : null}
+                  </div>
+                  {f.note && <div className="text-[11px] text-stone-500 mt-0.5 leading-relaxed">{f.note}</div>}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+      <p className="mt-2 text-[11px] text-stone-600 leading-relaxed">{form.aliases}</p>
+      <p className="mt-1 text-[10px] text-stone-400 leading-relaxed">
+        {form.disclaimer} 参考：
+        {(form.sources || []).map((s: any, i: number) => (
+          <span key={i}>
+            {i ? '；' : ''}
+            <a className="underline" href={s.url} target="_blank" rel="noreferrer">{s.label}</a>
+          </span>
+        ))}
+      </p>
+    </div>
+  )
+}
+
+/** 同口径样本外：前窗选参 → 本窗验证，与窗口内结果并列 */
+function OosValidation({ oos }: { oos: any }) {
+  const ins = oos.in_sample || {}
+  const o = oos.oos || {}
+  const sel = oos.selected || {}
+  const rows: [string, any, any, boolean][] = [
+    ['全账户收益', ins.full_account_return, o.full_account_return, true],
+    ['超额 Alpha', ins.alpha, o.alpha, true],
+    ['网格净贡献', ins.grid_net_contribution, o.grid_net_contribution, true],
+    ['最大回撤', ins.max_drawdown, o.max_drawdown, true],
+    ['成交笔数', ins.trade_count, o.trade_count, false],
+    ['真闭环次数（较少路径）', ins.grid_cycles_min, o.grid_cycles_min, false],
+  ]
+  return (
+    <section className="xh-card p-4" data-testid="oos-validation">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-[16px] font-bold text-stone-900">同口径样本外验证</h2>
+        <span className="text-[11px] text-stone-400">
+          前窗 {oos.train_start ?? '—'} ~ {oos.train_end ?? '—'} 选参 → 本窗 {oos.test_start ?? '—'} ~ {oos.test_end ?? '—'} 验证
+        </span>
+      </div>
+      {oos.ok ? (
+        <>
+          <p className="mt-1 text-[12px] text-stone-600">
+            前窗按同一套规则选出：买入 {pctStr(sel.buy_delta)} / 卖出 {pctStr(sel.sell_delta)} · 切分 {sel.n_slices} 笔（窗口内寻优得到的是 买入{' '}
+            {pctStr(ins.buy_delta)} / 卖出 {pctStr(ins.sell_delta)} · {ins.n_slices} 笔）。
+          </p>
+          <div className="overflow-x-auto mt-2">
+            <table className="xh-table text-[12px]">
+              <thead>
+                <tr>
+                  <th></th>
+                  <th>窗口内寻优（事后选参）</th>
+                  <th>样本外（参数在本窗开始前已定）</th>
+                  <th>差值</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map(([k, a, b, isPct]) => (
+                  <tr key={k}>
+                    <td className="whitespace-nowrap">{k}</td>
+                    <td>{isPct ? pct(a) : a ?? '—'}</td>
+                    <td className="font-semibold">{isPct ? pct(b) : b ?? '—'}</td>
+                    <td className="text-stone-500">
+                      {a == null || b == null ? '—' : isPct ? `${((b - a) * 100).toFixed(2)} 个百分点` : `${Number(b) - Number(a)}`}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      ) : (
+        <p className="mt-2 text-[13px] text-amber-700">样本外验证不可用：{oos.reason || '—'}</p>
+      )}
+      <p className="mt-2 text-[11px] text-stone-400 leading-relaxed">{oos.note} 适用性评分里的「样本外」两项也取自这里。</p>
+    </section>
+  )
+}
+
+/** 交割单与上方卡片：双路径平均 vs 单路径（O-L-H-C） */
+function DualPathCompare({ dp }: { dp: any }) {
+  const fmt = (v: any) => (v == null ? '—' : Number(v).toLocaleString('zh-CN', { maximumFractionDigits: 2 }))
+  return (
+    <div className="mt-2 rounded-lg border border-amber-100 bg-amber-50 px-3 py-2 text-[12px] text-amber-900" data-testid="dual-path">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <div>
+          <div className="text-[11px] text-amber-700">双路径平均期末权益（上方卡片口径）</div>
+          <div className="font-bold">{fmt(dp.equity_avg)} 元 · {pct(dp.return_avg)}</div>
+          <div className="text-[11px] text-amber-700">成交约 {dp.trade_count_avg ?? '—'} 笔（两路径 {dp.trade_count_ohlc ?? '—'} / {dp.trade_count_olhc ?? '—'}）</div>
+        </div>
+        <div>
+          <div className="text-[11px] text-amber-700">交割单单路径期末权益（O-L-H-C）</div>
+          <div className="font-bold">{fmt(dp.equity_olhc)} 元 · {pct(dp.return_display)}</div>
+          <div className="text-[11px] text-amber-700">本表成交 {dp.rows_trade_count ?? '—'} 笔（不含初始底仓）</div>
+        </div>
+        <div>
+          <div className="text-[11px] text-amber-700">差额（单路径 − 平均）</div>
+          <div className="font-bold">{fmt(dp.equity_diff)} 元</div>
+        </div>
+      </div>
+      <div className="mt-1.5 text-[11px] leading-relaxed text-amber-800">{dp.explain}</div>
     </div>
   )
 }

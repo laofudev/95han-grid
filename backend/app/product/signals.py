@@ -1,4 +1,4 @@
-"""每日交易信号回顾：从最近回测成交中提炼低吸/高抛卡片。"""
+"""回测模拟状态（非实盘指令）：从回测账户最后一个交易日的模拟成交提炼低吸/高抛卡片。"""
 from __future__ import annotations
 
 from typing import Any, Optional
@@ -73,7 +73,7 @@ def build_signal_card(
                 "pct": round(pct, 6),
                 "pct_label": f"较基准 {pct:+.2%}",
                 "position_rate": round(position_rate, 4),
-                "note": "网格触发卖出",
+                "note": "回测模拟触发卖出（非实盘指令）",
             }
         if buys:
             f0 = buys[-1]
@@ -89,7 +89,7 @@ def build_signal_card(
                 "pct": round(pct, 6),
                 "pct_label": f"较基准 {pct:+.2%}",
                 "position_rate": round(position_rate, 4),
-                "note": "网格触发买入",
+                "note": "回测模拟触发买入（非实盘指令）",
             }
 
     # 无成交：观望，展示现价相对基准
@@ -105,6 +105,6 @@ def build_signal_card(
         "pct": round(pct, 6),
         "pct_label": f"较基准 {pct:+.2%}",
         "position_rate": round(position_rate, 4),
-        "note": "当日无网格成交",
+        "note": "回测模拟当日无成交（非实盘指令）",
         "alpha": product_metrics.get("alpha"),
     }

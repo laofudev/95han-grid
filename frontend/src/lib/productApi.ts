@@ -12,6 +12,7 @@ export type ProductHomeRequest = {
   mode?: 'daily' | 'intraday'
   asymmetric?: boolean
   minute_scale?: number
+  slippage_ticks?: number
   force_refresh?: boolean
 }
 

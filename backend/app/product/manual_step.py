@@ -20,6 +20,10 @@ from backend.app.research.candidates import (
 from backend.app.research.indicators import atr_at_end
 import uuid
 
+# 最窄相邻格价差至少要有几个最小报价单位：低价 ETF 步长太密时，1 跳滑点就吃掉大部分格差，
+# 回测里靠跳空开盘价「捡」到的利润在实盘不可复现（过拟合）。
+MIN_STEP_TICKS = 5
+
 
 def build_manual_candidate(
     P0: float,
@@ -69,6 +73,20 @@ def build_manual_candidate(
             D=0, q_budget=0, q_risk=0, stress_price=0, stress_loss=0,
             stress_loss_rate=0, narrowest_pair={},
             rejection_reason="取整后格线重复或非严格递增", feasible=False,
+        )
+
+    min_gap = min(b - a for a, b in zip(lines, lines[1:])) if len(lines) > 1 else 0.0
+    if min_gap < MIN_STEP_TICKS * tick - 1e-9:
+        return GridCandidate(
+            episode_id=uuid.uuid4().hex[:12],
+            P0=P0, atr20=atr20, atr_pct=atr_pct, k=k,
+            width_down=float(n_down), width_up=float(n_up), delta=delta,
+            n_down=n_down, n_up=n_up, lines=lines,
+            quantity_per_grid=0, initial_inventory=0, lower_buy_notional=0,
+            D=0, q_budget=0, q_risk=0, stress_price=0, stress_loss=0,
+            stress_loss_rate=0, narrowest_pair={"min_gap": round(min_gap, 6)},
+            rejection_reason=f"最窄格价差 {min_gap:.3f} 元不足 {MIN_STEP_TICKS} 个最小报价单位（{MIN_STEP_TICKS * tick:.3f} 元）",
+            feasible=False,
         )
 
     q, q_budget, q_risk, S, stress_loss, reason = quantity_from_constraints(

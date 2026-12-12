@@ -46,7 +46,7 @@ def test_example_4_6_grid_and_quantity():
     S = round(0.8 * 3.396, 3)
     assert S == 2.717
 
-    costs = CostConfig(commission_rate=0.00025, min_commission=5.0)
+    costs = CostConfig(commission_rate=0.00025, min_commission=5.0, slippage_ticks=0)
     space = CandidateSpace()
     # width_down/up 传入的是倍数（相对 a），build_candidate 内部: n = round(w * a / ln1p(delta))
     # 所以传入 w_down=8 表示 8*a 宽度

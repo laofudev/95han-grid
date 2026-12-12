@@ -8,7 +8,7 @@ from backend.app.domain.types import AccountState, Fill
 from backend.app.product.grid_profit import estimate_grid_profit, realized_grid_cycles
 from backend.app.research.candidates import trade_fee
 
-COSTS = CostConfig(commission_rate=0.00025, min_commission=5.0)
+COSTS = CostConfig(commission_rate=0.00025, min_commission=5.0, slippage_ticks=0)
 
 
 def _cand(lines, q, p0, delta=0.003):

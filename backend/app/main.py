@@ -65,12 +65,15 @@ if __name__ == "__main__":
     run()
 
 
-# 可选：启动后后台预热首页默认窗口（日线 90 天）的结果缓存，让第一个访客也秒开。
+# 可选：后台预热首页默认窗口（日线 90 天）的结果缓存，让第一个访客也秒开。
+# 启动时预热一次；之后每 PRODUCT_PREWARM_INTERVAL 秒（默认 120）检查一次「日线数据时段」
+# （15:05 收盘、换日），时段变化就再预热一次。结果缓存按键加锁，访客与预热不会并发重复计算。
 # 设置 PRODUCT_PREWARM=0 可关闭。
 def _prewarm_home() -> None:
     import threading
+    import time
 
-    def work() -> None:
+    def warm_once() -> None:
         try:
             from backend.app.api.routes import ProductHomeRequest, api_product_home
 
@@ -78,7 +81,19 @@ def _prewarm_home() -> None:
         except Exception:  # noqa: BLE001
             pass
 
-    threading.Thread(target=work, name="prewarm-home", daemon=True).start()
+    def loop() -> None:
+        from backend.app.product.result_cache import daily_data_period
+
+        interval = max(30, int(os.getenv("PRODUCT_PREWARM_INTERVAL", "120")))
+        last_period = None
+        while True:
+            period = daily_data_period()
+            if period != last_period:
+                warm_once()
+                last_period = period
+            time.sleep(interval)
+
+    threading.Thread(target=loop, name="prewarm-home", daemon=True).start()
 
 
 import sys

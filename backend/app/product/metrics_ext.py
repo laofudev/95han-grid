@@ -1,4 +1,4 @@
-"""产品口径指标：ROIC、资金利用率、全账户收益、基准、超额 Alpha、胜率。"""
+"""产品口径指标：ROIC、资金利用率、全账户收益、基准、超额 Alpha、跑赢满仓天数占比、网格净贡献。"""
 from __future__ import annotations
 
 from typing import Any, Optional
@@ -73,8 +73,7 @@ def product_return_metrics(state: AccountState, buy_hold_final: float) -> dict[s
     bh_ret = buy_hold_final / v0 - 1.0 if v0 else 0.0
     alpha = full_account_return - bh_ret
 
-    # 胜率：网格全账户累计收益率 > 同期满仓持有累计收益率的天数占比
-    # 满仓持有按首日收盘价买入后逐日盯市
+    # 跑赢满仓天数占比（旧称胜率）需要价格路径，由 enrich_metrics_with_prices 计算
     win_days, total_days, win_rate = _win_rate_vs_buyhold(state, buy_hold_path_returns(state, buy_hold_final))
 
     return {
@@ -109,15 +108,23 @@ def compute_win_rate_with_prices(
     prices: list[float],
     budget: float,
     lot: int = 100,
+    *,
+    open0: Optional[float] = None,
+    costs: Any = None,
 ) -> tuple[int, int, Optional[float]]:
-    """胜率 = 回测期内「网格累计收益率 > 满仓持有累计收益率」的天数 / 总天数。"""
+    """跑赢满仓天数占比 = 回测期内「网格累计收益率 > 满仓持有累计收益率」的天数 / 总天数。
+
+    满仓持有与基准同口径：首日开盘价（open0，缺省退回首日收盘）尽量满仓买入，扣同一套佣金与滑点。
+    这不是单笔交易胜率。
+    """
+    from backend.app.backtest.benchmark import buy_hold_position
+
     if not state.daily or not prices or len(prices) != len(state.daily) or budget <= 0:
         return 0, 0, None
-    p0 = prices[0]
-    q = int(budget // (p0 * lot)) * lot
+    p0 = float(open0) if open0 is not None and open0 > 0 else float(prices[0])
+    q, cash, _px = buy_hold_position(p0, budget, lot, costs)
     if q <= 0:
         return 0, len(state.daily), None
-    cash = budget - q * p0
     v0 = state.initial_equity
     win = 0
     for i, d in enumerate(state.daily):
@@ -141,9 +148,12 @@ def _definitions() -> dict[str, str]:
         "roic": "ROIC = 网格收益金额 / 实际投入资金；实际投入资金取回测期内 max(初始权益−日终现金, 持仓市值) 的峰值。",
         "full_account_return": "全账户收益率 = (期末权益 − 初始权益) / 初始权益，含闲置现金。",
         "capital_utilization": "资金利用率 = 实际投入资金 / 初始权益。",
-        "benchmark_return": "基准 = 回测首日按收盘价尽量满仓买入后持有不动的收益率。",
+        "benchmark_return": "基准 = 回测首日按开盘价尽量满仓买入（扣同一套佣金与滑点）后持有不动的收益率。",
         "alpha": "超额 Alpha = 全账户收益率 − 基准收益率。",
-        "win_rate": "胜率 = 回测期内网格累计收益率高于满仓持有累计收益率的天数占比。",
+        "win_rate": "跑赢满仓天数占比 = 回测期内网格累计收益率高于满仓持有累计收益率的天数占比；不是单笔交易胜率。",
+        "static_base_return": "静态底仓收益率 = 用与网格相同的初始底仓（首日开盘按同口径费用与滑点买入）持有到期末、其余现金不动的全账户收益率。",
+        "grid_net_contribution": "网格净贡献 = 网格全账户收益率 − 静态底仓收益率，即网格买卖操作本身多赚 / 少赚的部分。",
+        "holding_effect": "仓位效应（少持仓抗跌 / 少持仓少涨）= 静态底仓收益率 − 满仓基准收益率。超额 Alpha = 仓位效应 + 网格净贡献。",
     }
 
 
@@ -153,10 +163,29 @@ def enrich_metrics_with_prices(
     prices: list[float],
     budget: float,
     lot: int = 100,
+    *,
+    open0: Optional[float] = None,
+    costs: Any = None,
 ) -> dict[str, Any]:
-    win_days, total_days, win_rate = compute_win_rate_with_prices(state, prices, budget, lot)
+    """补充跑赢满仓天数占比，以及「静态底仓 / 网格净贡献 / 仓位效应」拆解。"""
+    win_days, total_days, win_rate = compute_win_rate_with_prices(
+        state, prices, budget, lot, open0=open0, costs=costs
+    )
     out = dict(base)
     out["win_days"] = win_days
     out["total_days"] = total_days
     out["win_rate"] = None if win_rate is None else round(win_rate, 6)
+    out["outperform_days_ratio"] = out["win_rate"]
+    v0 = state.initial_equity or budget
+    if prices and v0 > 0:
+        init_qty = int(state.initial_inventory_qty or 0)
+        static_final = float(state.initial_cash_after_setup) + init_qty * float(prices[-1])
+        static_ret = static_final / v0 - 1.0
+        far = float(out.get("full_account_return") or 0.0)
+        bench = float(out.get("benchmark_return") or 0.0)
+        out["static_base_final"] = round(static_final, 2)
+        out["static_base_return"] = round(static_ret, 6)
+        out["static_base_qty"] = init_qty
+        out["grid_net_contribution"] = round(far - static_ret, 6)
+        out["holding_effect"] = round(static_ret - bench, 6)
     return out

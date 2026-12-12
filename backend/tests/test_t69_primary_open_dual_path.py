@@ -123,10 +123,12 @@ def test_config_sheet_uses_first_open_wording():
     d = run_detail("510300.SH", _acc(), _costs(), window_days=90, use_synthetic=True)
     assert d["ok"]
     cs = d["config_sheet"]
-    assert cs["anchor_field"] == "first_bar_open"
+    # t75：配置单改按最新收盘价建格；回测锚点（首日开盘）只作历史验证对照
+    assert cs["anchor_field"] == "latest_close"
+    assert cs["backtest_grid"]["anchor_price"] == d["simulation"]["deployed"]["P0"]
     assert "开盘价" in cs["anchor_note"]
-    assert "中枢" not in cs["anchor_note"] or "无前视" in cs["anchor_note"]
-    assert "开盘价" in cs["copy_text"]
+    assert "中枢" not in cs["anchor_note"]
+    assert "开盘价" in cs["copy_text"] and "最新收盘价" in cs["copy_text"]
     assert "价格波动中枢" not in cs["copy_text"]
     assert d["window_meta"]["primary_anchor_kind"] == "first_bar_open"
     assert d.get("delivery", {}).get("path_note")

@@ -36,6 +36,8 @@ def build_delivery_sheet(
     lot: int = 100,
     bar_timestamps: Optional[list[str]] = None,
     bar_unit: str = "day",
+    open0: Optional[float] = None,
+    costs: Any = None,
 ) -> dict[str, Any]:
     """生成可复制到 Excel 的交割明细。
 
@@ -60,9 +62,12 @@ def build_delivery_sheet(
                 uniq_days.append(d)
     day_ordinal = {d: i + 1 for i, d in enumerate(uniq_days)}
 
+    from backend.app.backtest.benchmark import buy_hold_position
+
     first_px = prices_by_date.get(ts[0]) or prices_by_date.get(day_keys[0]) or state.daily[0].mark_price
-    q_bh = int(budget // (first_px * lot)) * lot
-    cash_bh = budget - q_bh * first_px
+    # 基准与卡片同口径：首日开盘价满仓买入，扣同一套佣金与滑点
+    bh_open = float(open0) if open0 is not None and open0 > 0 else float(first_px)
+    q_bh, cash_bh, _bh_px = buy_hold_position(bh_open, budget, lot, costs)
 
     # 逐笔滚动：持仓、现金
     run_qty = 0
@@ -173,7 +178,7 @@ def build_delivery_sheet(
 
     header = [
         "日期", "方向", "成交价", "交易股数", "持仓股数(成交后)",
-        "资金利用率", "ROIC", "全账户收益率", "基准收益率", "年化收益率", "已过交易日",
+        "当期持仓占比", "ROIC", "全账户收益率", "基准收益率", "年化收益率", "已过交易日",
     ]
 
     def _p(x: Optional[float]) -> str:
@@ -207,8 +212,8 @@ def build_delivery_sheet(
         "definitions": {
             "position_qty": "持仓股数 = 该笔成交之后的持仓（逐笔滚动，含初始底仓；不含网格以外的长期底仓）。",
             "roic": "ROIC = 网格累计收益 / 实际投入资金；实际投入资金取截至该笔的峰值 max(初始权益−成交后现金, 持仓市值)。投入接近 0 时不计算。",
-            "capital_utilization": "资金利用率 = 成交后持仓市值 / 初始权益。",
-            "benchmark": "首日收盘满仓持有至该笔所在 K 线的收益率。",
+            "capital_utilization": "当期持仓占比 = 该笔成交后持仓市值 / 初始权益（逐笔的当期值）；上方卡片的「峰值资金利用率」是整段回测里实际投入资金的峰值 / 初始权益，两者定义不同。",
+            "benchmark": "首日开盘价满仓买入（扣同一套佣金与滑点）持有至该笔所在 K 线的收益率。",
             "annualized_return": "年化收益率 = (1 + 全账户收益率) ^ (250 / 已过交易日) − 1；已过交易日含首日。早期交易日很少时该值会非常大，手册也说明其参考意义不大。",
             "mark": "收益类列按该笔所在 K 线收盘价盯市" + ("（分时为该根分钟线收盘，时间列含时分）。" if intraday else "（当日收盘）。"),
         },

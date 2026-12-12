@@ -89,15 +89,18 @@ def test_signal_ignores_other_days_and_keeps_sell_priority():
 def test_universe_has_42_including_original_20():
     uni = load_universe()
     codes = [it["thscode"] for it in uni["items"]]
-    assert len(codes) == 88
-    assert len(set(codes)) == 88
-    assert codes[:20] == ORIGINAL_20  # 原 20 只全部保留且顺序不变
+    # t75：国债 511010、货币 511880 波动过小，移出默认扫描池（88 → 86）
+    removed = {"511010.SH", "511880.SH"}
+    assert len(codes) == 86
+    assert len(set(codes)) == 86
+    assert not (removed & set(codes))
+    assert codes[:18] == [c for c in ORIGINAL_20 if c not in removed]  # 其余原始标的顺序不变
     for c in NEW_22:
         assert c in codes
     assert len(PREV_25) == 25 and len(NEW_21) == 21
     for c in PREV_25 + NEW_21:
         assert c in codes
-    assert set(codes) == set(ORIGINAL_20) | set(NEW_22) | set(PREV_25) | set(NEW_21)
+    assert set(codes) == (set(ORIGINAL_20) | set(NEW_22) | set(PREV_25) | set(NEW_21)) - removed
     for c in codes:
         assert re.fullmatch(r"\d{6}\.(SH|SZ)", c), c
         bare, exch = c.split(".")

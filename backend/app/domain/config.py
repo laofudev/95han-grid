@@ -34,6 +34,21 @@ class CostConfig(BaseModel):
     net_margin_lambda: float = Field(
         0.0, ge=0, description="净循环收益相对费用的安全边际 λ"
     )
+    # 成交价滑点：每笔按最小报价单位计（买入价上浮、卖出价下浮），默认 1 跳 × 0.001 元
+    slippage_ticks: int = Field(1, ge=0, description="每笔成交价滑点跳数（买入上浮 / 卖出下浮）")
+    tick_size: float = Field(0.001, gt=0, description="最小报价单位（元），ETF 默认 0.001")
+
+    @property
+    def slip_per_share(self) -> float:
+        return float(self.slippage_ticks) * float(self.tick_size)
+
+    def buy_exec(self, price: float) -> float:
+        """限价/开盘价 → 计入滑点后的实际买入成交价。"""
+        return round(float(price) + self.slip_per_share, 6)
+
+    def sell_exec(self, price: float) -> float:
+        """限价/开盘价 → 计入滑点后的实际卖出成交价。"""
+        return round(max(float(price) - self.slip_per_share, 0.0), 6)
 
 
 class AccountConfig(BaseModel):

@@ -61,6 +61,13 @@ def initialize_account(
     fees = 0.0
 
     start_px = float(P0) if init_price is None else float(init_price)
+    # 实际成交价计入滑点（买入上浮）；槽位划分仍按开盘价本身
+    exec_px = costs.buy_exec(start_px)
+    # 初始底仓的可卖日：T+1 下首日买入的底仓次一交易日才能卖；T+0 当日可卖
+    if settlement == SettlementRule.T0:
+        init_eligible = init_date
+    else:
+        init_eligible = next_trading_day(init_date, calendar)
     n_slots = n_down + n_up
     held_slots = 0
     for j in range(n_slots):
@@ -74,10 +81,11 @@ def initialize_account(
                     grid_index=j,
                     qty=q,
                     buy_time=init_date,
-                    eligible_time=init_date,  # 已解锁
-                    buy_price=start_px,
+                    eligible_time=init_eligible,
+                    buy_price=exec_px,
                     target_sell=target,
                     status=LotStatus.HOLDING,
+                    from_init=True,
                 )
             )
         else:
@@ -96,7 +104,7 @@ def initialize_account(
             )
 
     init_qty = held_slots * q
-    init_notional = init_qty * start_px
+    init_notional = init_qty * exec_px
     init_fee = trade_fee(init_notional, costs, "buy") if init_qty > 0 else 0.0
     cash -= init_notional + init_fee
     fees += init_fee
@@ -108,7 +116,7 @@ def initialize_account(
                 episode_id=episode_id,
                 side="buy",
                 qty=init_qty,
-                price=start_px,
+                price=exec_px,
                 fee=init_fee,
                 slip_cost=costs.slip_buy,
                 trading_date=init_date,
@@ -136,7 +144,8 @@ def initialize_account(
             l.buy_price = None
             l.buy_time = None
             l.eligible_time = None
-            init_notional = init_qty * start_px
+            l.from_init = False
+            init_notional = init_qty * exec_px
             init_fee = trade_fee(init_notional, costs, "buy") if init_qty > 0 else 0.0
             slip = costs.slip_buy if init_qty > 0 else 0.0
             cash = budget - init_notional - init_fee - slip
@@ -176,6 +185,7 @@ def try_buy(
 ) -> bool:
     if lot.status != LotStatus.WAITING_BUY:
         return False
+    price = costs.buy_exec(price)  # 计入滑点后的实际成交价
     notional = q * price
     fee = trade_fee(notional, costs, "buy")
     slip = costs.slip_buy
@@ -187,6 +197,7 @@ def try_buy(
     lot.qty = q
     lot.buy_time = trading_date
     lot.buy_price = price
+    lot.from_init = False
     if settlement == SettlementRule.T0:
         lot.eligible_time = trading_date
     else:
@@ -228,6 +239,7 @@ def try_sell(
     if lot.target_sell is None:
         return False
     q = lot.qty
+    price = costs.sell_exec(price)  # 计入滑点后的实际成交价
     notional = q * price
     fee = trade_fee(notional, costs, "sell")
     slip = costs.slip_sell
@@ -241,6 +253,10 @@ def try_sell(
     lot.realized_pnl += q * (price - buy_price) - fee - slip
     lot.fees_paid += fee + slip
     state.completed_cycles += 1
+    if lot.from_init:
+        state.init_lot_sells += 1
+    else:
+        state.grid_completed_cycles += 1
     state.fills.append(
         Fill(
             fill_id=uuid4().hex[:12],
@@ -263,6 +279,7 @@ def try_sell(
     lot.buy_time = None
     lot.eligible_time = None
     lot.buy_price = None
+    lot.from_init = False
     lot.status = LotStatus.CLOSED if was_legacy else LotStatus.WAITING_BUY
     return True
 

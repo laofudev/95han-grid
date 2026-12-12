@@ -39,9 +39,13 @@ def trade_fee(notional: float, costs: CostConfig, side: str) -> float:
 
 
 def pair_net(pb: float, ps: float, q: int, costs: CostConfig) -> dict:
-    gross = q * (ps - pb)
-    fb = trade_fee(q * pb, costs, "buy")
-    fs = trade_fee(q * ps, costs, "sell")
+    """相邻一格的单次闭环净额：毛价差按计入双边滑点后的成交价算，再扣往返佣金与会计滑点。"""
+    slip_px = getattr(costs, "slip_per_share", 0.0) or 0.0
+    pb_x = pb + slip_px
+    ps_x = ps - slip_px
+    gross = q * (ps_x - pb_x)
+    fb = trade_fee(q * pb_x, costs, "buy")
+    fs = trade_fee(q * ps_x, costs, "sell")
     ib = costs.slip_buy
     is_ = costs.slip_sell
     net = gross - fb - fs - ib - is_
@@ -55,6 +59,7 @@ def pair_net(pb: float, ps: float, q: int, costs: CostConfig) -> dict:
         "fee_sell": round(fs, 4),
         "slip_buy": ib,
         "slip_sell": is_,
+        "price_slip_cost": round(2 * slip_px * q, 4),
         "net": round(net, 4),
         "fee_ratio": round(fees / gross, 6) if gross > 0 else None,
         "meets_margin": net >= costs.net_margin_lambda * fees if fees > 0 else net > 0,
