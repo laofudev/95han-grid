@@ -125,6 +125,172 @@ def _entry_valid(entry: dict[str, Any], mode: str, now_ts: float, now: datetime)
     return True, "daily_fresh"
 
 
+# ---------- 过期先返（stale-while-revalidate） ----------
+# 当前时段没有新鲜结果时，若磁盘上有「同算法版本、同逻辑参数（忽略 end 日期与数据时段）」的旧结果，
+# 先把旧结果秒返（stale=true, refreshing=true），同时在后台线程里重算并写回缓存。
+# 绝不返回其它 ALGO_VERSION 的旧结果（字段 / 口径可能已变）。
+STALE_IGNORE_PARAMS = ("end",)  # 默认 end = 当天日期，每天都不同；不影响「是不是同一份请求」
+STALE_MAX_AGE_DAILY_SEC = int(os.getenv("STALE_MAX_AGE_DAILY_SEC", str(7 * 86400)))
+STALE_MAX_AGE_INTRADAY_SEC = int(os.getenv("STALE_MAX_AGE_INTRADAY_SEC", "1800"))
+STALE_SCAN_LIMIT = 60  # 只看最近修改的这么多个同类文件
+
+_inflight: set[str] = set()  # 正在后台刷新的缓存键
+_last_fail: dict[str, float] = {}  # 缓存键 -> 最近一次后台刷新失败的时间戳（失败后 FAILURE_TTL_SEC 内不再重试）
+_inflight_guard = threading.Lock()
+
+
+def _logical_params(params: dict[str, Any]) -> str:
+    return _canonical({k: v for k, v in params.items() if k not in STALE_IGNORE_PARAMS})
+
+
+def _find_stale(kind: str, params: dict[str, Any], mode: str, now_ts: float) -> Optional[dict[str, Any]]:
+    """找同算法版本、同逻辑参数、非失败的最新旧结果；没有则 None。"""
+    want = _logical_params(params)
+    max_age = STALE_MAX_AGE_INTRADAY_SEC if mode == "intraday" else STALE_MAX_AGE_DAILY_SEC
+    try:
+        files = sorted(
+            RESULT_CACHE_DIR.glob(f"{kind}_*.json"), key=lambda p: p.stat().st_mtime, reverse=True
+        )[:STALE_SCAN_LIMIT]
+    except OSError:
+        return None
+    best: Optional[dict[str, Any]] = None
+    for f in files:
+        entry = _read(f)
+        if not entry:
+            continue
+        if entry.get("algo_version") != ALGO_VERSION or entry.get("kind") != kind:
+            continue
+        if entry.get("mode") != mode or entry.get("is_failure"):
+            continue
+        res = entry.get("result")
+        if not isinstance(res, dict) or _is_failure(res):
+            continue
+        gen_ts = float(entry.get("generated_ts") or 0)
+        if now_ts - gen_ts > max_age:
+            continue
+        if _logical_params(entry.get("params") or {}) != want:
+            continue
+        if best is None or gen_ts > float(best.get("generated_ts") or 0):
+            best = entry
+    return best
+
+
+def _from_entry(entry: dict[str, Any], mode: str, why: str, *, stale: bool = False, refreshing: bool = False) -> dict[str, Any]:
+    result = dict(entry.get("result") or {})
+    result["generated_at"] = entry.get("generated_at")
+    result["cache_slot"] = entry.get("data_period")
+    result["from_cache"] = True
+    result["stale"] = stale
+    result["refreshing"] = refreshing
+    result["cache_note"] = _note(mode, True)
+    result["cache_reason"] = why
+    return result
+
+
+def _compute_and_store(
+    kind: str,
+    params: dict[str, Any],
+    compute: Callable[[], dict[str, Any]],
+    mode: str,
+    path: Path,
+    *,
+    keep_old_on_failure: bool = False,
+) -> dict[str, Any]:
+    t0 = time.time()
+    result = compute()
+    elapsed = time.time() - t0
+    now = now_beijing()
+    generated_at = now.strftime("%Y-%m-%d %H:%M:%S")
+    slot = daily_data_period(now)
+    failure = _is_failure(result)
+    # 参数非法之类的即时错误不落盘；后台刷新失败时也不用失败结果覆盖旧的好结果
+    skip_write = (not result.get("ok", False) and result.get("error") and "仅支持" in str(result.get("error"))) or (
+        keep_old_on_failure and failure
+    )
+    if not skip_write:
+        _write(
+            path,
+            {
+                "algo_version": ALGO_VERSION,
+                "kind": kind,
+                "mode": mode,
+                "params": params,
+                "generated_at": generated_at,
+                "generated_ts": time.time(),
+                "data_period": slot,
+                "is_failure": failure,
+                "compute_seconds": round(elapsed, 3),
+                "result": result,
+            },
+        )
+    out = dict(result)
+    out["generated_at"] = generated_at
+    out["cache_slot"] = slot
+    out["from_cache"] = False
+    out["stale"] = False
+    out["refreshing"] = False
+    out["cache_note"] = _note(mode, False)
+    out["compute_seconds"] = round(elapsed, 3)
+    return out
+
+
+def _refresh_worker(
+    key: str,
+    kind: str,
+    params: dict[str, Any],
+    compute: Callable[[], dict[str, Any]],
+    mode: str,
+    path: Path,
+) -> None:
+    ok = False
+    try:
+        with _lock_for(key):
+            entry = _read(path)
+            if entry is not None and _entry_valid(entry, mode, time.time(), now_beijing())[0]:
+                ok = True  # 别的线程（预热 / 另一次请求）已经算好了
+                return
+            out = _compute_and_store(kind, params, compute, mode, path, keep_old_on_failure=True)
+            ok = not _is_failure(out)
+    except Exception:  # noqa: BLE001
+        ok = False
+    finally:
+        with _inflight_guard:
+            _inflight.discard(key)
+            if ok:
+                _last_fail.pop(key, None)
+            else:
+                _last_fail[key] = time.time()
+
+
+def _spawn_refresh(
+    key: str,
+    kind: str,
+    params: dict[str, Any],
+    compute: Callable[[], dict[str, Any]],
+    mode: str,
+    path: Path,
+) -> bool:
+    """确保该缓存键有且仅有一个后台刷新线程。返回「现在是否有刷新在进行」。"""
+    with _inflight_guard:
+        if key in _inflight:
+            return True
+        if time.time() - _last_fail.get(key, 0.0) < FAILURE_TTL_SEC:
+            return False  # 刚失败过，退避一会儿，别被访客连续触发
+        _inflight.add(key)
+    try:
+        threading.Thread(
+            target=_refresh_worker,
+            args=(key, kind, params, compute, mode, path),
+            name=f"swr-{kind}",
+            daemon=True,
+        ).start()
+    except Exception:  # noqa: BLE001
+        with _inflight_guard:
+            _inflight.discard(key)
+        return False
+    return True
+
+
 def cached_call(
     kind: str,
     params: dict[str, Any],
@@ -132,11 +298,35 @@ def cached_call(
     *,
     mode: str = "daily",
     force_refresh: bool = False,
+    allow_stale: bool = False,
 ) -> dict[str, Any]:
-    """返回结果 dict，附带 generated_at（北京时间）、from_cache、cache_note。"""
+    """返回结果 dict，附带 generated_at（北京时间）、cache_slot、from_cache、stale、refreshing、cache_note。
+
+    allow_stale=True（且非 force_refresh）：没有新鲜结果时先返同版本旧结果并后台刷新；没有旧结果就同步计算，
+    同一缓存键的并发冷启动请求共用一把锁，只算一次。
+    """
     mode = "intraday" if mode == "intraday" else "daily"
     key = make_key(kind, {**params, "_mode": mode})
     path = RESULT_CACHE_DIR / f"{kind}_{key}.json"
+
+    if not force_refresh:
+        # 快路径：不拿锁，别让访客排在正在跑的重算后面
+        entry = _read(path)
+        if entry is not None:
+            ok, why = _entry_valid(entry, mode, time.time(), now_beijing())
+            if ok:
+                return _from_entry(entry, mode, why)
+        if allow_stale:
+            stale = _find_stale(kind, params, mode, time.time())
+            if stale is not None:
+                refreshing = _spawn_refresh(key, kind, params, compute, mode, path)
+                out = _from_entry(stale, mode, "stale_while_revalidate", stale=True, refreshing=refreshing)
+                out["cache_note"] = (
+                    f"先显示 {stale.get('generated_at')} 生成的快照，后台正在更新，稍后刷新可看到最新结果"
+                    if refreshing
+                    else f"先显示 {stale.get('generated_at')} 生成的快照；最近一次后台更新未成功，可点刷新重试"
+                )
+                return out
 
     with _lock_for(key):
         if force_refresh and FORCE_REFRESH_COOLDOWN_SEC > 0:
@@ -147,56 +337,20 @@ def cached_call(
                 and not entry.get("is_failure")
                 and time.time() - float(entry.get("generated_ts") or 0) < FORCE_REFRESH_COOLDOWN_SEC
             ):
-                result = dict(entry.get("result") or {})
-                result["generated_at"] = entry.get("generated_at")
-                result["from_cache"] = True
+                result = _from_entry(entry, mode, "force_refresh_cooldown")
                 result["cache_note"] = (
                     f"{FORCE_REFRESH_COOLDOWN_SEC // 60} 分钟内刚重新计算过，直接复用该结果（防止重复重算）"
                 )
-                result["cache_reason"] = "force_refresh_cooldown"
                 return result
         if not force_refresh:
+            # 等锁期间别的线程可能已经算好了
             entry = _read(path)
             if entry is not None:
-                now = now_beijing()
-                ok, why = _entry_valid(entry, mode, time.time(), now)
+                ok, why = _entry_valid(entry, mode, time.time(), now_beijing())
                 if ok:
-                    result = dict(entry.get("result") or {})
-                    result["generated_at"] = entry.get("generated_at")
-                    result["from_cache"] = True
-                    result["cache_note"] = _note(mode, True)
-                    result["cache_reason"] = why
-                    return result
+                    return _from_entry(entry, mode, why)
 
-        t0 = time.time()
-        result = compute()
-        elapsed = time.time() - t0
-        now = now_beijing()
-        generated_at = now.strftime("%Y-%m-%d %H:%M:%S")
-        failure = _is_failure(result)
-        # 参数非法之类的即时错误不落盘
-        if not (not result.get("ok", False) and result.get("error") and "仅支持" in str(result.get("error"))):
-            _write(
-                path,
-                {
-                    "algo_version": ALGO_VERSION,
-                    "kind": kind,
-                    "mode": mode,
-                    "params": params,
-                    "generated_at": generated_at,
-                    "generated_ts": time.time(),
-                    "data_period": daily_data_period(now),
-                    "is_failure": failure,
-                    "compute_seconds": round(elapsed, 3),
-                    "result": result,
-                },
-            )
-        out = dict(result)
-        out["generated_at"] = generated_at
-        out["from_cache"] = False
-        out["cache_note"] = _note(mode, False)
-        out["compute_seconds"] = round(elapsed, 3)
-        return out
+        return _compute_and_store(kind, params, compute, mode, path)
 
 
 def _note(mode: str, from_cache: bool) -> str:

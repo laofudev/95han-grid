@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import ReactECharts from 'echarts-for-react'
 import { fetchProductHome, pct } from '@/lib/productApi'
@@ -44,6 +44,7 @@ export function HomePage() {
   const [useSynthetic, setUseSynthetic] = useState(false)
   const [ready, setReady] = useState(false)
   const [elapsed, setElapsed] = useState(0)
+  const pollCount = useRef(0)
 
   // 冷启动 / 换日 / 收盘后首次访问需要全量重算，给出计时与说明，避免以为卡死
   useEffect(() => {
@@ -86,6 +87,31 @@ export function HomePage() {
       setLoading(false)
     }
   }
+
+  // 先显示了旧快照、后台正在更新时：每 20 秒静默查一次（不弹加载态、不强制重算），更新完自动换成新结果
+  useEffect(() => {
+    if (!data?.refreshing) {
+      pollCount.current = 0
+      return
+    }
+    if (pollCount.current >= 45) return
+    const id = window.setTimeout(async () => {
+      pollCount.current += 1
+      try {
+        const r = await fetchProductHome({
+          window_days: windowDays,
+          use_synthetic: useSynthetic,
+          mode,
+          minute_scale: 5,
+          force_refresh: false,
+        })
+        if (r.ok) setData(r)
+      } catch {
+        /* 静默：保留当前快照 */
+      }
+    }, 20000)
+    return () => window.clearTimeout(id)
+  }, [data, windowDays, useSynthetic, mode])
 
   useEffect(() => {
     const m = parseMode(sp.get('mode'))
@@ -234,6 +260,27 @@ export function HomePage() {
           <UpdatedAt data={data} />
         </div>
         {error && <div className="mt-3 text-sm text-red-600">{error}</div>}
+        {data && (data.stale || data.refreshing) && (
+          <div
+            className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-[13px] text-sky-900"
+            data-testid="home-stale-notice"
+          >
+            <span>
+              当前显示的是{data.generated_at ? ` ${data.generated_at}（北京时间）` : '上一次'}生成的快照
+              {data.refreshing
+                ? '，后台正在更新最新数据，稍后可点刷新查看。'
+                : '，最近一次后台更新没有成功，可点刷新重试。'}
+            </span>
+            <button
+              type="button"
+              className="underline underline-offset-2 text-sky-700 hover:text-sky-900 disabled:opacity-50"
+              disabled={loading}
+              onClick={() => load(windowDays, useSynthetic, mode)}
+            >
+              刷新
+            </button>
+          </div>
+        )}
         {data?.universe_note && <p className="mt-2 text-[11px] text-stone-400">{data.universe_note}</p>}
       </section>
 
@@ -261,7 +308,7 @@ export function HomePage() {
               <div className="text-stone-600 text-sm font-semibold">正在拉取行情并回测…（已等待 {elapsed} 秒）</div>
               <div className="mt-2 text-[12px] text-stone-400 leading-relaxed max-w-md">
                 {mode === 'daily'
-                  ? '有缓存时几秒内打开；服务刚启动、换日或 15:05 收盘后第一次打开需要把扫描池全部重算一遍，日线 30/90 天一般约需 3～6 分钟，日线 365 天可能超过 6 分钟（实测冷启动可达 10 分钟左右），请保持页面打开，不用反复刷新。'
+                  ? '有缓存时几秒内打开；服务端会在启动后和每个交易日 15:06 之后自动预热，一般打开就是现成结果。若恰好赶上真正的冷启动，需要把扫描池全部重算一遍，多核并行下通常约 1～2 分钟（日线 365 天可能略多于 2 分钟，另含拉取行情的时间），请保持页面打开，不用反复刷新。'
                   : '分时模式需要逐只拉取分钟线并重算，全部标的冷启动可能需要 6～15 分钟甚至更久，请保持页面打开。'}
               </div>
             </div>

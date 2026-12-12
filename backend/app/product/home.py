@@ -1,7 +1,10 @@
 """首页：周期切换的超额收益榜 + 每日交易信号回顾；支持日线稳健 / 分时高频。"""
 from __future__ import annotations
 
+import multiprocessing
+import os
 import time
+from concurrent.futures import ProcessPoolExecutor
 from typing import Any, Optional
 
 import pandas as pd
@@ -27,6 +30,117 @@ from backend.app.scan.universe import enrich_names_from_ticker_map, load_univers
 
 WINDOW_CHOICES_DAILY = {30, 90, 365}
 WINDOW_CHOICES_INTRADAY = {7, 15, 20}
+# 待回测标的数不超过该值时不开进程池（spawn 启动一批解释器比直接算还慢）
+SERIAL_MAX_ITEMS = 4
+
+
+def resolve_home_workers(workers: Optional[int] = None) -> int:
+    """并行进程数：显式参数 > 环境变量 GRID_HOME_WORKERS > min(4, CPU 核数)。"""
+    if workers is not None:
+        return max(1, int(workers))
+    raw = os.getenv("GRID_HOME_WORKERS", "").strip()
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            pass
+    return max(1, min(4, os.cpu_count() or 2))
+
+
+def _process_one(args: tuple) -> dict[str, Any]:
+    """单只 ETF：选参回测 + 信号卡。模块顶层函数，只收轻量参数，可被 spawn 子进程 pickle。
+
+    任何异常都只记成该只失败，不会拖垮整批。
+    """
+    code, base, category, df, account, costs, space, window_days, asymmetric, bar_unit = args
+    try:
+        # 日线 / 分时统一按品种推断 T+0 / T+1（跨境、商品、债券等为 T+0）
+        acc = resolve_settlement(account, category, code)
+
+        result = run_product_window(
+            df, acc, costs, space, window_days=window_days, asymmetric=asymmetric, bar_unit=bar_unit, fast=True
+        )
+        if not result.get("ok"):
+            return {"row": {**base, "ok": False, "reason": result.get("reason"), "alpha": None}, "card": None}
+
+        pm = result["product_metrics"]
+        row = {
+            **base,
+            "ok": True,
+            "alpha": pm["alpha"],
+            "full_account_return": pm["full_account_return"],
+            "roic": pm["roic"],
+            "benchmark_return": pm["benchmark_return"],
+            "capital_utilization": pm["capital_utilization"],
+            "win_rate": pm.get("win_rate"),
+            "outperform_days_ratio": pm.get("win_rate"),
+            "static_base_return": pm.get("static_base_return"),
+            "grid_net_contribution": pm.get("grid_net_contribution"),
+            "holding_effect": pm.get("holding_effect"),
+            "grid_cycles_min": result.get("grid_cycles_min"),
+            "in_band_ratio": result.get("in_band_ratio"),
+            "idle_cash_ratio": result.get("idle_cash_ratio"),
+            "in_band_fallback": bool(result.get("in_band_fallback")),
+            "in_band_low": result.get("in_band_ratio") is not None and float(result["in_band_ratio"]) < 0.5,
+            "in_band_warning": result.get("in_band_warning"),
+            "atr_pct": result.get("atr_pct"),
+            "atr_source": result.get("atr_source"),
+            "max_drawdown": result["scenario_neutral"]["max_drawdown"],
+            "test_start": result["test_start"],
+            "test_end": result["test_end"],
+            "window_days": result["window_days"],
+            "delta": result["deployed"]["delta"],
+            "buy_delta": result["deployed"].get("buy_delta"),
+            "sell_delta": result["deployed"].get("sell_delta"),
+            "quantity_per_grid": result["deployed"]["quantity_per_grid"],
+            "fund_slices": result["deployed"].get("fund_slices"),
+            "P0": result["deployed"]["P0"],
+            "trade_count": result.get("trade_count"),
+            "settlement": acc.settlement.value,
+            # 主口径=首日开盘；对照=中枢锚点
+            "anchor_comparison": result.get("anchor_comparison"),
+            "first_open_anchor_alpha": ((result.get("anchor_comparison") or {}).get("first_open_anchor") or {}).get("alpha"),
+            "center_anchor_alpha": ((result.get("anchor_comparison") or {}).get("center_anchor") or {}).get("alpha"),
+            "P0_kind": "first_bar_open",
+        }
+        card = build_signal_card(
+            thscode=code,
+            name=base["name"],
+            fills=result["fills"],
+            equity_series=result["equity_series"],
+            deployed=result["deployed"],
+            product_metrics=pm,
+        )
+        return {"row": row, "card": card}
+    except Exception as e:  # noqa: BLE001
+        return {
+            "row": {**base, "ok": False, "reason": f"回测异常（{type(e).__name__}），已跳过该只", "alpha": None},
+            "card": None,
+        }
+
+
+def _run_work_items(work_items: list[tuple[int, tuple]], workers: int) -> list[tuple[int, dict[str, Any]]]:
+    """返回 [(序号, 结果)]，序号与输入一致。workers<=1 或标的数 <=4 时在本进程串行（省掉 spawn 开销）。"""
+    if workers <= 1 or len(work_items) <= SERIAL_MAX_ITEMS:
+        return [(idx, _process_one(a)) for idx, a in work_items]
+
+    done: dict[int, dict[str, Any]] = {}
+    try:
+        # spawn：在带后台线程的 uvicorn 进程里 fork 可能死锁，spawn 起全新解释器最稳
+        ctx = multiprocessing.get_context("spawn")
+        with ProcessPoolExecutor(max_workers=min(workers, len(work_items)), mp_context=ctx) as ex:
+            futs = [(idx, ex.submit(_process_one, a)) for idx, a in work_items]
+            for idx, fut in futs:
+                try:
+                    done[idx] = fut.result()
+                except Exception:  # noqa: BLE001  池崩溃 / 子进程被杀：这只退回主进程重算
+                    pass
+    except Exception:  # noqa: BLE001  无法起进程池（受限环境）：整批退回串行
+        pass
+    for idx, a in work_items:
+        if idx not in done:
+            done[idx] = _process_one(a)
+    return [(idx, done[idx]) for idx, _ in work_items]
 
 
 def run_home(
@@ -43,6 +157,7 @@ def run_home(
     mode: str = "daily",
     asymmetric: bool = False,
     minute_scale: int = 5,
+    workers: Optional[int] = None,
 ) -> dict[str, Any]:
     mode = "intraday" if mode == "intraday" else "daily"
     if mode == "daily" and window_days not in WINDOW_CHOICES_DAILY:
@@ -137,87 +252,42 @@ def run_home(
     signal_date = None
     bar_unit = "minute" if mode == "intraday" else "day"
 
-    for code in codes:
+    # 逐只回测：先在主进程里挑出「有行情、可回测」的标的，其余直接记失败；
+    # 可回测的交给 _process_one（串行或多进程并行，输出一致），最后按清单顺序合并。
+    outcomes: list[Optional[dict[str, Any]]] = [None] * len(codes)
+    work_items: list[tuple[int, tuple]] = []
+    for idx, code in enumerate(codes):
         m = meta[code]
         base = {"thscode": code, "name": m.get("name") or code, "category": m.get("category")}
         if code in fetch_errors:
-            ranking.append({**base, "ok": False, "reason": fetch_errors[code], "alpha": None})
+            outcomes[idx] = {"row": {**base, "ok": False, "reason": fetch_errors[code], "alpha": None}, "card": None}
             continue
         df = bars_by.get(code)
         if df is None or df.empty:
-            ranking.append({**base, "ok": False, "reason": "无行情", "alpha": None})
+            outcomes[idx] = {"row": {**base, "ok": False, "reason": "无行情", "alpha": None}, "card": None}
             continue
         if mode == "daily":
             qr = validate_bars(df, min_rows=min(60, window_days))
             if not qr.ok:
-                ranking.append({**base, "ok": False, "reason": "；".join(qr.issues[:2]), "alpha": None})
+                outcomes[idx] = {
+                    "row": {**base, "ok": False, "reason": "；".join(qr.issues[:2]), "alpha": None},
+                    "card": None,
+                }
                 continue
-
-        # 日线 / 分时统一按品种推断 T+0 / T+1（跨境、商品、债券等为 T+0）
-        acc = resolve_settlement(account, m.get("category"), code)
-
-        result = run_product_window(
-            df, acc, costs, space, window_days=window_days, asymmetric=asymmetric, bar_unit=bar_unit, fast=True
+        work_items.append(
+            (idx, (code, base, m.get("category"), df, account, costs, space, window_days, asymmetric, bar_unit))
         )
-        if not result.get("ok"):
-            ranking.append({**base, "ok": False, "reason": result.get("reason"), "alpha": None})
-            continue
 
-        pm = result["product_metrics"]
-        row = {
-            **base,
-            "ok": True,
-            "alpha": pm["alpha"],
-            "full_account_return": pm["full_account_return"],
-            "roic": pm["roic"],
-            "benchmark_return": pm["benchmark_return"],
-            "capital_utilization": pm["capital_utilization"],
-            "win_rate": pm.get("win_rate"),
-            "outperform_days_ratio": pm.get("win_rate"),
-            "static_base_return": pm.get("static_base_return"),
-            "grid_net_contribution": pm.get("grid_net_contribution"),
-            "holding_effect": pm.get("holding_effect"),
-            "grid_cycles_min": result.get("grid_cycles_min"),
-            "in_band_ratio": result.get("in_band_ratio"),
-            "idle_cash_ratio": result.get("idle_cash_ratio"),
-            "in_band_fallback": bool(result.get("in_band_fallback")),
-            "in_band_low": result.get("in_band_ratio") is not None and float(result["in_band_ratio"]) < 0.5,
-            "in_band_warning": result.get("in_band_warning"),
-            "atr_pct": result.get("atr_pct"),
-            "atr_source": result.get("atr_source"),
-            "max_drawdown": result["scenario_neutral"]["max_drawdown"],
-            "test_start": result["test_start"],
-            "test_end": result["test_end"],
-            "window_days": result["window_days"],
-            "delta": result["deployed"]["delta"],
-            "buy_delta": result["deployed"].get("buy_delta"),
-            "sell_delta": result["deployed"].get("sell_delta"),
-            "quantity_per_grid": result["deployed"]["quantity_per_grid"],
-            "fund_slices": result["deployed"].get("fund_slices"),
-            "P0": result["deployed"]["P0"],
-            "trade_count": result.get("trade_count"),
-            "settlement": acc.settlement.value,
-            # 主口径=首日开盘；对照=中枢锚点
-            "anchor_comparison": result.get("anchor_comparison"),
-            "first_open_anchor_alpha": ((result.get("anchor_comparison") or {}).get("first_open_anchor") or {}).get("alpha"),
-            "center_anchor_alpha": ((result.get("anchor_comparison") or {}).get("center_anchor") or {}).get("alpha"),
-            "P0_kind": "first_bar_open",
-        }
-        ranking.append(row)
+    n_workers = resolve_home_workers(workers)
+    for idx, out in _run_work_items(work_items, n_workers):
+        outcomes[idx] = out
 
-        card = build_signal_card(
-            thscode=code,
-            name=base["name"],
-            fills=result["fills"],
-            equity_series=result["equity_series"],
-            deployed=result["deployed"],
-            product_metrics=pm,
-        )
-        signals.append(card)
-        signal_date = signal_date or card.get("date")
-
-        result.pop("state", None)
-        result.pop("candidate", None)
+    for out in outcomes:
+        ranking.append(out["row"])
+        card = out.get("card")
+        if card is not None:
+            signals.append(card)
+            signal_date = signal_date or card.get("date")
 
     sort_ranking_by_tiers(ranking)
     signals = reorder_signals_like_ranking(signals, ranking)

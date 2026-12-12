@@ -4,6 +4,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from contextlib import asynccontextmanager
+
 from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -18,9 +20,22 @@ load_dotenv(ROOT / ".env")
 
 # 公开文档（/docs、/redoc、/openapi.json）默认关闭；本地调试时设 ENABLE_API_DOCS=1 开启。
 _DOCS_ON = os.getenv("ENABLE_API_DOCS", "0") == "1"
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """启动后台首页榜单预热（可用 ENABLE_CACHE_WARMUP=0 关闭；pytest 下自动关闭），退出时置停止标志。"""
+    from backend.app.product.warmup import start_warmup, stop_warmup
+
+    start_warmup()
+    try:
+        yield
+    finally:
+        stop_warmup()
+
+
 app = FastAPI(
     title="ETF网格罗盘",
     version="0.1.0",
+    lifespan=lifespan,
     docs_url="/docs" if _DOCS_ON else None,
     redoc_url="/redoc" if _DOCS_ON else None,
     openapi_url="/openapi.json" if _DOCS_ON else None,
@@ -100,39 +115,3 @@ def run():
 if __name__ == "__main__":
     run()
 
-
-# 可选：后台预热首页默认窗口（日线 90 天）的结果缓存，让第一个访客也秒开。
-# 启动时预热一次；之后每 PRODUCT_PREWARM_INTERVAL 秒（默认 120）检查一次「日线数据时段」
-# （15:05 收盘、换日），时段变化就再预热一次。结果缓存按键加锁，访客与预热不会并发重复计算。
-# 设置 PRODUCT_PREWARM=0 可关闭。
-def _prewarm_home() -> None:
-    import threading
-    import time
-
-    def warm_once() -> None:
-        try:
-            from backend.app.api.routes import ProductHomeRequest, api_product_home
-
-            api_product_home(ProductHomeRequest(window_days=90, mode="daily"))
-        except Exception:  # noqa: BLE001
-            pass
-
-    def loop() -> None:
-        from backend.app.product.result_cache import daily_data_period
-
-        interval = max(30, int(os.getenv("PRODUCT_PREWARM_INTERVAL", "120")))
-        last_period = None
-        while True:
-            period = daily_data_period()
-            if period != last_period:
-                warm_once()
-                last_period = period
-            time.sleep(interval)
-
-    threading.Thread(target=loop, name="prewarm-home", daemon=True).start()
-
-
-import sys
-
-if os.getenv("PRODUCT_PREWARM", "1") != "0" and "pytest" not in sys.modules:
-    _prewarm_home()

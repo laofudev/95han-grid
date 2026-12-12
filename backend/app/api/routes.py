@@ -366,6 +366,12 @@ def _cache_params(req, exclude: tuple[str, ...] = ()) -> dict[str, Any]:
 
 @router.post("/product/home")
 def api_product_home(req: ProductHomeRequest) -> dict[str, Any]:
+    # 非强制刷新时允许「过期先返」：当前时段没有新结果就先给同版本旧快照并后台更新
+    return product_home_cached(req, allow_stale=not req.force_refresh)
+
+
+def product_home_cached(req: ProductHomeRequest, *, allow_stale: bool = False) -> dict[str, Any]:
+    """首页榜单（带结果缓存）。HTTP 接口与后台预热共用，保证缓存键完全一致。"""
     from backend.app.product.home import run_home
     from backend.app.product.result_cache import cached_call
 
@@ -391,6 +397,7 @@ def api_product_home(req: ProductHomeRequest) -> dict[str, Any]:
         compute,
         mode=req.mode,
         force_refresh=req.force_refresh,
+        allow_stale=allow_stale,
     )
 
 
