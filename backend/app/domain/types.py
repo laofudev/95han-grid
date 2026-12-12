@@ -105,6 +105,9 @@ class AccountState:
     initial_equity: float = 0.0
     initial_inventory_qty: int = 0
     initial_cash_after_setup: float = 0.0
+    # 双路径平均时由 average_account_states 写入（两条路径各自的空仓占比取平均）；单路径为 None，现算
+    idle_cash_ratio: Optional[float] = None
+    max_idle_streak_ratio: Optional[float] = None
 
     def total_qty(self) -> int:
         return sum(l.qty for l in self.lots if l.status in (LotStatus.HOLDING, LotStatus.LEGACY))

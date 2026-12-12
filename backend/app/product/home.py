@@ -178,6 +178,11 @@ def run_home(
             "grid_net_contribution": pm.get("grid_net_contribution"),
             "holding_effect": pm.get("holding_effect"),
             "grid_cycles_min": result.get("grid_cycles_min"),
+            "in_band_ratio": result.get("in_band_ratio"),
+            "idle_cash_ratio": result.get("idle_cash_ratio"),
+            "in_band_fallback": bool(result.get("in_band_fallback")),
+            "in_band_low": result.get("in_band_ratio") is not None and float(result["in_band_ratio"]) < 0.5,
+            "in_band_warning": result.get("in_band_warning"),
             "atr_pct": result.get("atr_pct"),
             "atr_source": result.get("atr_source"),
             "max_drawdown": result["scenario_neutral"]["max_drawdown"],
@@ -267,8 +272,10 @@ def run_home(
             "win_rate": "跑赢满仓天数占比 = 网格累计收益高于满仓持有的（日/bar）占比；不是单笔交易胜率",
             "grid_net_contribution": "网格净贡献 = 全账户收益 − 同一份初始底仓静态持有的收益；超额 Alpha = 仓位效应（少持仓抗跌）+ 网格净贡献",
             "static_base_return": "静态底仓收益 = 与网格相同的初始底仓在首日开盘买入后不动、其余现金闲置的全账户收益",
+            "in_band_ratio": "网内占比 = 回测窗内收盘价落在网格区间内的 K 线占比；低于 50% 说明窗口里大部分时间价格在网格之外",
+            "idle_cash_ratio": "空仓占比 = 回测窗内日终持仓为 0 的 K 线占比（双路径各自计算后取平均）",
             "signal": "回测模拟状态：回测账户在最后一个交易日的模拟成交，不是实盘买卖指令",
-            "selection": "参数按窗口内首日开盘锚点、中性双路径平均下的超额 Alpha 较高者选取；步长不超过回测窗开始前 ATR20 的 2 倍；最窄格价差不足 5 个最小报价单位、或单格毛利盖不住往返佣金与滑点的档位不参与；优先两条路径都完成过「网格买入 → 卖出」闭环的候选",
+            "selection": "参数按窗口内首日开盘锚点、中性双路径平均下的超额 Alpha 较高者选取；步长不超过回测窗开始前 ATR20 的 2 倍；最窄格价差不足 5 个最小报价单位、或单格毛利盖不住往返佣金与滑点的档位不参与；优先两条路径都完成过「网格买入 → 卖出」闭环的候选；再优先价格停留在网格区间内的时间占比不低于 50% 的候选，没有任何候选达标时兜底并标「窗口单边」",
             "ranking_order": "榜单分两段：整体收益为正的在前，整体收益为负的在后并标「减少亏损」；各段内按超额 Alpha 从高到低",
             "anchor_comparison": (
                 "超额 Alpha 主口径用首日开盘锚点（回测段第一根 K 线开盘价，窗口开始时已知，无前视）；"

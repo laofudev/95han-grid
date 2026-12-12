@@ -161,6 +161,10 @@ def average_account_states(a: AccountState, b: AccountState) -> AccountState:
                 out_of_band=bool(da.out_of_band or db.out_of_band),
             )
         )
+    from backend.app.product.metrics_ext import idle_stats
+
+    ia, sa = idle_stats(a)
+    ib, sb = idle_stats(b)
     return AccountState(
         cash=(a.cash + b.cash) / 2.0,
         lots=[],
@@ -175,6 +179,8 @@ def average_account_states(a: AccountState, b: AccountState) -> AccountState:
         initial_equity=a.initial_equity,
         initial_inventory_qty=a.initial_inventory_qty,
         initial_cash_after_setup=a.initial_cash_after_setup,
+        idle_cash_ratio=(ia + ib) / 2.0,
+        max_idle_streak_ratio=(sa + sb) / 2.0,
     )
 
 

@@ -8,6 +8,10 @@
 K 线算好传入（无前视）。过窄的档位由建格可行性剔除：最窄格价差至少 5 个最小报价单位，
 且单格毛利覆盖往返佣金与双边滑点。另优先真正完成过「网格买入 → 卖出」闭环的候选
 （卖出初始底仓不算），避免下跌窗里靠超宽步长、低仓位少交易相对满仓基准虚增 Alpha。
+
+网内时间占比：在以上候选里，优先「收盘价落在网格区间内的 K 线占比 ≥ 50%」的候选，再取 Alpha 较高者；
+若整个候选池没有一个达到 50%（窗口单边走势明显），退回池内 Alpha 较高者并标记 in_band_fallback=True。
+不设最少切分笔数限制。日线与分时共用本函数，规则相同。
 """
 from __future__ import annotations
 
@@ -19,7 +23,12 @@ from backend.app.backtest.execution import ExecRules
 from backend.app.backtest.scenarios import buy_hold_final, run_neutral_dual_path_average
 from backend.app.domain.config import AccountConfig, CostConfig, GridCandidate
 from backend.app.product.manual_step import build_manual_candidate
-from backend.app.product.metrics_ext import enrich_metrics_with_prices, product_return_metrics
+from backend.app.product.metrics_ext import (
+    IN_BAND_MIN_RATIO,
+    enrich_metrics_with_prices,
+    in_band_warning,
+    product_return_metrics,
+)
 from backend.app.research.indicators import atr_at_end
 
 
@@ -136,11 +145,15 @@ def _eval_alpha(
     prod = product_return_metrics(state, bh)
     prices = [float(x) for x in bars["close"].tolist()]
     prod = enrich_metrics_with_prices(
-        prod, state, prices, account.budget, account.lot_size, open0=o0, costs=costs
+        prod, state, prices, account.budget, account.lot_size, open0=o0, costs=costs,
+        lower=cand.lines[0] if cand.lines else None,
+        upper=cand.lines[-1] if cand.lines else None,
     )
     trades = int(round(float(meta.get("trade_count_avg") or 0)))
     return {
         "alpha": prod["alpha"],
+        "in_band_ratio": float(prod.get("in_band_ratio") or 0.0),
+        "idle_cash_ratio": float(prod.get("idle_cash_ratio") or 0.0),
         "product_metrics": prod,
         "state": state,
         "trade_count": trades,
@@ -251,6 +264,8 @@ def search_max_alpha(
                     "base_step": step,
                     "trend": trend,
                     "alpha": ev["alpha"],
+                    "in_band_ratio": ev["in_band_ratio"],
+                    "idle_cash_ratio": ev["idle_cash_ratio"],
                     "product_metrics": ev["product_metrics"],
                     "state": ev["state"],
                     "trade_count": ev["trade_count"],
@@ -274,8 +289,13 @@ def search_max_alpha(
     pool = cycle_pool if cycle_pool else usable
     preferred_completed_cycles = bool(cycle_pool)
     best: Optional[dict[str, Any]] = None
+    in_band_pool: list[dict[str, Any]] = []
+    in_band_fallback = False
     if pool:
-        best = max(pool, key=lambda r: float(r["alpha"]))
+        in_band_pool = [r for r in pool if float(r["in_band_ratio"]) >= IN_BAND_MIN_RATIO - 1e-12]
+        # 优先网内占比达标的候选；一个都没有时才退回池内 Alpha 较高者（单边窗口兜底）
+        in_band_fallback = not in_band_pool
+        best = max(in_band_pool or pool, key=lambda r: float(r["alpha"]))
 
     if best is None:
         return {
@@ -367,6 +387,8 @@ def search_max_alpha(
             "费用提供下限：最窄格价差至少 5 个最小报价单位，单格毛利须覆盖往返佣金与双边滑点）。"
             "若存在两条路径都至少完成 1 次「网格买入 → 卖出」闭环的候选（卖出初始底仓不算），"
             "则只在这些候选里取 Alpha 较高者；否则退回波动尺度内全部可行候选中的 Alpha 较高者。"
+            f"在此基础上优先收盘价停留在网格区间内的时间占比不低于 {IN_BAND_MIN_RATIO:.0%} 的候选；"
+            "若没有任何候选达到该占比（窗口单边走势明显），退回池内 Alpha 较高者并明确提示。"
             "属于窗口内寻优，历史表现不代表未来；同口径样本外验证见详情页。"
         ),
         "selection_constraints": {
@@ -381,6 +403,10 @@ def search_max_alpha(
             "used_vol_fallback": used_vol_fallback,
             "completed_cycle_candidates": len(cycle_pool),
             "usable_candidates": len(usable),
+            "in_band_min_ratio": IN_BAND_MIN_RATIO,
+            "in_band_candidates": len(in_band_pool),
+            "in_band_pool_size": len(pool),
+            "in_band_fallback": in_band_fallback,
             "evaluated_candidates": len(evaluated),
             # 兼容旧字段名：不再表示固定 8% 上限
             "usable_step_max": round(vol_step_max, 6),
@@ -393,6 +419,11 @@ def search_max_alpha(
         "n_slices": best["n_slices"],
         "candidate": best["candidate"],
         "alpha": best["alpha"],
+        "in_band_ratio": best["in_band_ratio"],
+        "idle_cash_ratio": best["idle_cash_ratio"],
+        "max_idle_streak_ratio": best["product_metrics"].get("max_idle_streak_ratio"),
+        "in_band_fallback": in_band_fallback,
+        "in_band_warning": in_band_warning(best["in_band_ratio"], in_band_fallback),
         "product_metrics": best["product_metrics"],
         "state": best["state"],
         "trade_count": best["trade_count"],

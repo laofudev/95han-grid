@@ -8,7 +8,7 @@ import pandas as pd
 from backend.app.backtest.scenarios import run_three_scenarios
 from backend.app.domain.config import AccountConfig, CandidateSpace, CostConfig, GridCandidate
 from backend.app.domain.types import floor_lot, round_tick
-from backend.app.product.metrics_ext import enrich_metrics_with_prices, product_return_metrics
+from backend.app.product.metrics_ext import enrich_metrics_with_prices, in_band_warning, product_return_metrics
 from backend.app.research.candidates import (
     all_pairs_meet_net,
     anchored_ratio_lines,
@@ -232,9 +232,15 @@ def compare_manual_step(
 
     prices = [float(x) for x in bars["close"].tolist()]
     s_prod = product_return_metrics(s_states["neutral"], s_metrics["neutral"].buy_hold_final)
-    s_prod = enrich_metrics_with_prices(s_prod, s_states["neutral"], prices, account.budget, account.lot_size)
+    s_prod = enrich_metrics_with_prices(
+        s_prod, s_states["neutral"], prices, account.budget, account.lot_size,
+        lower=system_cand.lines[0], upper=system_cand.lines[-1],
+    )
     m_prod = product_return_metrics(m_states["neutral"], m_metrics["neutral"].buy_hold_final)
-    m_prod = enrich_metrics_with_prices(m_prod, m_states["neutral"], prices, account.budget, account.lot_size)
+    m_prod = enrich_metrics_with_prices(
+        m_prod, m_states["neutral"], prices, account.budget, account.lot_size,
+        lower=manual.lines[0], upper=manual.lines[-1],
+    )
 
     return {
         "ok": True,
@@ -247,6 +253,8 @@ def compare_manual_step(
             "metrics": s_prod,
             "trade_count": _dual_path_trades(s_amb, s_states),
             "completed_cycles": s_states["neutral"].completed_cycles,
+            "in_band_ratio": s_prod.get("in_band_ratio"),
+            "idle_cash_ratio": s_prod.get("idle_cash_ratio"),
         },
         "manual": {
             "buy_delta": buy_delta,
@@ -260,6 +268,9 @@ def compare_manual_step(
             "metrics": m_prod,
             "trade_count": _dual_path_trades(m_amb, m_states),
             "completed_cycles": m_states["neutral"].completed_cycles,
+            "in_band_ratio": m_prod.get("in_band_ratio"),
+            "idle_cash_ratio": m_prod.get("idle_cash_ratio"),
+            "in_band_warning": in_band_warning(m_prod.get("in_band_ratio"), False),
             "feasible": True,
         },
         "benchmark_return": s_prod.get("benchmark_return"),

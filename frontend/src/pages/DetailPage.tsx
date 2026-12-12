@@ -5,6 +5,7 @@ import { DEFAULT_WINDOW, homeHref, parseMode, parseWindow, type Mode } from '@/l
 import { axisDateLabel, dateOnly } from '@/lib/dateLabel'
 import ReactECharts from 'echarts-for-react'
 import { fetchProductDetail, pct, num } from '@/lib/productApi'
+import { isInBandLow } from '@/lib/utils'
 import { fetchSettingsDefaults } from '@/lib/api'
 import { UpdatedAt } from '@/components/UpdatedAt'
 
@@ -425,6 +426,16 @@ export function DetailPage() {
   const cs = data?.config_sheet
   const suit = data?.suitability
   const sim = data?.simulation?.metrics
+  const inBandRatio: number | null = data?.in_band_ratio ?? sim?.in_band_ratio ?? null
+  const idleRatio: number | null = data?.idle_cash_ratio ?? sim?.idle_cash_ratio ?? null
+  const inBandFallback = !!data?.in_band_fallback
+  const inBandWarning: string | null =
+    inBandFallback || isInBandLow(inBandRatio)
+      ? data?.in_band_warning?.text ||
+        (inBandFallback
+          ? '这个窗口走势偏单边，没有任何一组参数能让价格有一半以上的时间停在网格区间内，当前参数是兜底选择，窗口里大部分时间价格在网格之外。'
+          : '价格有超过一半的时间在网格区间之外，这段时间网格基本不成交。')
+      : null
   const extreme = data?.extreme
   const anchorCmp = data?.anchor_comparison || data?.window_meta?.anchor_comparison
   const gp = data?.grid_profit
@@ -563,7 +574,7 @@ export function DetailPage() {
                 {suit?.framing && <p className="text-[11px] text-stone-400 mt-1.5 leading-relaxed">{suit.framing}</p>}
                 <div className="mt-2 text-[11px] text-stone-500">
                   {data.mode_label}
-                  {data.window_meta?.selection_rule ? ' · 选参：窗口内超额 Alpha 较高（ATR 定步长尺度）' : ''}
+                  {data.window_meta?.selection_rule ? ' · 选参：窗口内超额 Alpha 较高（ATR 定步长尺度，优先网内占比 ≥ 50%）' : ''}
                   {data.settlement ? ` · 交收 ${data.settlement}` : ''}
                   {data.window_meta?.search_space
                     ? ` · 步长搜索 ${(data.window_meta.search_space.step_min * 100).toFixed(1)}%~${(data.window_meta.search_space.step_max * 100).toFixed(1)}%`
@@ -635,6 +646,16 @@ export function DetailPage() {
                 {data.simulation?.test_start} ~ {data.simulation?.test_end}
               </span>
             </div>
+            {inBandWarning && (
+              <div
+                className="mt-3 rounded-lg bg-amber-50 border border-amber-100 px-3 py-2 text-[12px] text-amber-800 leading-relaxed"
+                data-testid="in-band-warning"
+                role="note"
+              >
+                <span className="font-semibold">{inBandFallback ? '窗口单边走势明显：' : '网内时间不足一半：'}</span>
+                {inBandWarning}
+              </div>
+            )}
             {sim && (
               <div className="grid grid-cols-2 gap-2.5 mt-3">
                 <div className="xh-metric">
@@ -664,6 +685,16 @@ export function DetailPage() {
                 <div className="xh-metric" data-testid="metric-static-base">
                   <div className="k">静态底仓收益</div>
                   <div className="v text-stone-800">{pct(sim.static_base_return)}</div>
+                </div>
+                <div className="xh-metric" data-testid="metric-in-band">
+                  <div className="k">网内时间占比</div>
+                  <div className={'v ' + (isInBandLow(inBandRatio) ? 'text-amber-600' : 'text-stone-800')}>{pct(inBandRatio, 1)}</div>
+                  <div className="text-[10px] text-stone-400 leading-tight mt-0.5">收盘价在网格区间内的 K 线占比</div>
+                </div>
+                <div className="xh-metric" data-testid="metric-idle">
+                  <div className="k">空仓时间占比</div>
+                  <div className="v text-stone-800">{pct(idleRatio, 1)}</div>
+                  <div className="text-[10px] text-stone-400 leading-tight mt-0.5">日终持仓为 0 的 K 线占比</div>
                 </div>
                 <div className="xh-metric" data-testid="metric-grid-net">
                   <div className="k">网格净贡献</div>
@@ -975,6 +1006,20 @@ export function DetailPage() {
                       <td>{pct(data.manual_step.system.metrics.capital_utilization)}</td>
                       <td>{pct(data.manual_step.manual.metrics.capital_utilization)}</td>
                     </tr>
+                    <tr data-testid="manual-in-band">
+                      <td>网内时间占比</td>
+                      <td className={isInBandLow(data.manual_step.system.in_band_ratio) ? 'text-amber-700' : ''}>
+                        {pct(data.manual_step.system.in_band_ratio, 1)}
+                      </td>
+                      <td className={isInBandLow(data.manual_step.manual.in_band_ratio) ? 'text-amber-700' : ''}>
+                        {pct(data.manual_step.manual.in_band_ratio, 1)}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>空仓时间占比</td>
+                      <td>{pct(data.manual_step.system.idle_cash_ratio, 1)}</td>
+                      <td>{pct(data.manual_step.manual.idle_cash_ratio, 1)}</td>
+                    </tr>
                   </tbody>
                 </table>
               </div>
@@ -1279,6 +1324,8 @@ function OosValidation({ oos }: { oos: any }) {
     ['超额 Alpha', ins.alpha, o.alpha, true],
     ['网格净贡献', ins.grid_net_contribution, o.grid_net_contribution, true],
     ['最大回撤', ins.max_drawdown, o.max_drawdown, true],
+    ['网内时间占比', ins.in_band_ratio, o.in_band_ratio, true],
+    ['空仓时间占比', ins.idle_cash_ratio, o.idle_cash_ratio, true],
     ['成交笔数', ins.trade_count, o.trade_count, false],
     ['真闭环次数（较少路径）', ins.grid_cycles_min, o.grid_cycles_min, false],
   ]
@@ -1296,6 +1343,11 @@ function OosValidation({ oos }: { oos: any }) {
             前窗按同一套规则选出：买入 {pctStr(sel.buy_delta)} / 卖出 {pctStr(sel.sell_delta)} · 切分 {sel.n_slices} 笔（窗口内寻优得到的是 买入{' '}
             {pctStr(ins.buy_delta)} / 卖出 {pctStr(ins.sell_delta)} · {ins.n_slices} 笔）。
           </p>
+          {sel.train_in_band_fallback && (
+            <p className="mt-1 text-[12px] text-amber-700" data-testid="oos-in-band-fallback">
+              前窗同样走势偏单边：没有任何一组参数让价格有一半以上的时间停在网格内，前窗参数是兜底选择（前窗网内占比 {pct(sel.train_in_band_ratio, 1)}）。
+            </p>
+          )}
           <div className="overflow-x-auto mt-2">
             <table className="xh-table text-[12px]">
               <thead>

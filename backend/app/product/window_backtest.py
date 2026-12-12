@@ -22,7 +22,7 @@ from backend.app.product.alpha_search import (
     search_max_alpha,
 )
 from backend.app.product.manual_step import build_manual_candidate
-from backend.app.product.metrics_ext import enrich_metrics_with_prices, product_return_metrics
+from backend.app.product.metrics_ext import enrich_metrics_with_prices, in_band_warning, product_return_metrics
 from backend.app.research.indicators import atr_at_end
 
 PRE_ATR_WINDOW = 20
@@ -240,8 +240,11 @@ def run_product_window(
     prod = product_return_metrics(neutral_state, bh)
     prices = [float(x) for x in test["close"].tolist()]
     prod = enrich_metrics_with_prices(
-        prod, neutral_state, prices, account.budget, account.lot_size, open0=fo_anchor, costs=costs
+        prod, neutral_state, prices, account.budget, account.lot_size, open0=fo_anchor, costs=costs,
+        lower=deployed.lines[0], upper=deployed.lines[-1],
     )
+    in_band_fallback = bool(search.get("in_band_fallback"))
+    band_warning = in_band_warning(prod.get("in_band_ratio"), in_band_fallback)
 
     eq0 = neutral_state.initial_equity or account.budget
     p0_nav = prices[0] if prices else 1.0
@@ -340,6 +343,8 @@ def run_product_window(
                     "sell_delta": search["sell_delta"],
                     "n_slices": search["n_slices"],
                     "max_drawdown": metrics["neutral"].max_drawdown,
+                    "in_band_ratio": prod.get("in_band_ratio"),
+                    "idle_cash_ratio": prod.get("idle_cash_ratio"),
                 },
             )
         except Exception as e:  # noqa: BLE001
@@ -373,6 +378,11 @@ def run_product_window(
         "vol_step_max": search.get("vol_step_max"),
         "selected_k": search.get("selected_k"),
         "selection_constraints": search.get("selection_constraints"),
+        "in_band_ratio": prod.get("in_band_ratio"),
+        "idle_cash_ratio": prod.get("idle_cash_ratio"),
+        "max_idle_streak_ratio": prod.get("max_idle_streak_ratio"),
+        "in_band_fallback": in_band_fallback,
+        "in_band_warning": band_warning,
         "asymmetric": asymmetric,
         "buy_delta": search["buy_delta"],
         "sell_delta": search["sell_delta"],
@@ -678,6 +688,10 @@ def run_same_rule_oos(
         "train_full_account_return": (s_prev.get("product_metrics") or {}).get("full_account_return"),
         "train_atr_pct": s_prev.get("atr_pct"),
         "train_atr_source": s_prev.get("atr_source"),
+        # 前窗选参与主口径同一条规则：优先网内占比 ≥ 50%，没有达标候选时兜底
+        "train_in_band_ratio": s_prev.get("in_band_ratio"),
+        "train_idle_cash_ratio": s_prev.get("idle_cash_ratio"),
+        "train_in_band_fallback": bool(s_prev.get("in_band_fallback")),
     }
     if not cand.feasible:
         return {
@@ -694,7 +708,8 @@ def run_same_rule_oos(
     prod = product_return_metrics(nst, metrics["neutral"].buy_hold_final)
     prices = [float(x) for x in test["close"].tolist()]
     prod = enrich_metrics_with_prices(
-        prod, nst, prices, account.budget, account.lot_size, open0=float(anchor), costs=costs
+        prod, nst, prices, account.budget, account.lot_size, open0=float(anchor), costs=costs,
+        lower=cand.lines[0], upper=cand.lines[-1],
     )
     oos_metrics = {
         "full_account_return": prod.get("full_account_return"),
@@ -706,6 +721,8 @@ def run_same_rule_oos(
         "grid_cycles_min": nmeta.get("grid_cycles_min"),
         "max_drawdown": metrics["neutral"].max_drawdown,
         "quantity_per_grid": cand.quantity_per_grid,
+        "in_band_ratio": prod.get("in_band_ratio"),
+        "idle_cash_ratio": prod.get("idle_cash_ratio"),
     }
     def _diff(k: str) -> Optional[float]:
         a, b = oos_metrics.get(k), in_sample.get(k)

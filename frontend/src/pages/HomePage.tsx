@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import ReactECharts from 'echarts-for-react'
 import { fetchProductHome, pct } from '@/lib/productApi'
+import { isInBandLow } from '@/lib/utils'
 import { fetchSettingsDefaults } from '@/lib/api'
 import { UpdatedAt } from '@/components/UpdatedAt'
 import { DEFAULT_WINDOW, detailHref, parseMode, parseWindow } from '@/lib/modeUrl'
@@ -298,6 +299,7 @@ export function HomePage() {
             <br />
             超额 Alpha = 仓位效应（网格平时不满仓，下跌时少亏、上涨时少赚）+ 网格净贡献（相对同一份初始底仓静态持有，网格买卖本身多赚 / 少赚的部分）。
             基准与网格同一起跑线：首日开盘价买入，扣同一套佣金与每笔 1 跳滑点。「跑赢满仓天数占比」是网格累计收益高于满仓持有的天数比例，不是单笔交易胜率。
+            「网内占比」是回测窗内收盘价落在网格区间内的 K 线占比，「空仓占比」是日终持仓为 0 的 K 线占比；网内占比低于 50%（标黄）说明窗口里大部分时间价格在网格之外。
           </p>
         )}
 
@@ -389,6 +391,17 @@ export function HomePage() {
                         <div className="text-stone-700">{pct(r.win_rate, 0)}</div>
                       </div>
                     </div>
+                    <div className="mt-1.5 flex items-center justify-between gap-2 text-[12px]" data-testid="rank-in-band-m">
+                      <span className={isInBandLow(r.in_band_ratio) ? 'text-amber-700 font-semibold' : 'text-stone-600'}>
+                        网内占比 {pct(r.in_band_ratio, 0)}
+                        {isInBandLow(r.in_band_ratio) && (
+                          <span className="ml-1.5 align-middle text-[10px] px-1.5 py-0.5 rounded-full bg-amber-50 border border-amber-100 text-amber-700 font-semibold whitespace-nowrap">
+                            多在网外
+                          </span>
+                        )}
+                      </span>
+                      <span className="text-stone-500 whitespace-nowrap">空仓占比 {pct(r.idle_cash_ratio, 0)}</span>
+                    </div>
                   </div>
                 </Fragment>
               )
@@ -421,6 +434,10 @@ export function HomePage() {
                   跑赢满仓天数占比
                   <div className="text-[10px] font-normal text-stone-400">非交易胜率</div>
                 </th>
+                <th>
+                  网内占比
+                  <div className="text-[10px] font-normal text-stone-400 whitespace-nowrap">下方为空仓占比</div>
+                </th>
                 <th></th>
               </tr>
             </thead>
@@ -434,7 +451,7 @@ export function HomePage() {
                   <Fragment key={r.thscode}>
                     {showSep && (
                       <tr className="bg-stone-50">
-                        <td colSpan={10} className="text-[12px] text-stone-500 font-semibold py-2">
+                        <td colSpan={11} className="text-[12px] text-stone-500 font-semibold py-2">
                           {data?.loss_reduced_section_title || '以下整体收益为负（超额只表示比满仓持有少亏，网格本身仍是亏损）'}
                         </td>
                       </tr>
@@ -489,6 +506,26 @@ export function HomePage() {
                       </td>
                       <td>{pct(r.roic)}</td>
                       <td>{pct(r.win_rate)}</td>
+                      <td
+                        data-testid="rank-in-band"
+                        title={
+                          isInBandLow(r.in_band_ratio)
+                            ? r.in_band_fallback
+                              ? '窗口走势偏单边：没有任何一组参数能让价格有一半以上的时间在网格内，当前参数为兜底选择'
+                              : '窗口内价格有一半以上的时间在网格区间之外'
+                            : '回测窗内收盘价在网格区间内的 K 线占比'
+                        }
+                      >
+                        <div className={isInBandLow(r.in_band_ratio) ? 'font-semibold text-amber-700 whitespace-nowrap' : 'text-stone-700 whitespace-nowrap'}>
+                          {pct(r.in_band_ratio, 1)}
+                          {isInBandLow(r.in_band_ratio) && (
+                            <span className="ml-1 align-middle text-[10px] px-1.5 py-0.5 rounded-full bg-amber-50 border border-amber-100 text-amber-700">
+                              多在网外
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-stone-400 whitespace-nowrap">空仓 {pct(r.idle_cash_ratio, 1)}</div>
+                      </td>
                       <td>
                         <Link
                           className="text-orange-600 text-[13px] font-semibold whitespace-nowrap"
